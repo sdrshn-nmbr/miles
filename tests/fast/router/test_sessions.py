@@ -70,6 +70,7 @@ def router_env():
                 tito_model="default",
                 trajectory_manager="linear_trajectory",
                 session_server_instance_id=uuid.uuid4().hex,
+                save_debug_trajectory_data=None,
             )
             server_obj = SessionServer(args, backend_url=backend.url)
 
