@@ -72,11 +72,12 @@ Pass `--hf-checkpoint <path>` to the launcher when the weights are already on a 
 
 ### 4.2 HF → Megatron `torch_dist` conversion
 
-Inkling ships in BF16, so conversion is a single distributed `torch_dist` shard (no precision cast). The model definition comes from `scripts/models/inkling-975b.sh`:
+Inkling ships in BF16, so conversion is a single distributed `torch_dist` shard (no precision cast). The model definition comes from `scripts/models/inkling-975b.py`:
 
 ```bash
 cd /root/miles
-source scripts/models/inkling-975b.sh
+MODEL_ARGS_LINE="$(python3 miles/utils/external_utils/model_args_utils.py inkling-975b)" || exit 1
+read -ra MODEL_ARGS <<< "${MODEL_ARGS_LINE}"
 PYTHONPATH=/root/Megatron-LM torchrun \
    --nproc-per-node 4 --nnodes 4 \
    --master-addr ${MASTER_ADDR} --master-port 12345 \
