@@ -7,25 +7,25 @@ import subprocess
 SUBPROCESS_INDEX_ENV_VAR = "MILES_SUPERVISOR_SUBPROCESS_INDEX"
 
 
-class _Child:
-    def __init__(self, *, index: int, process: subprocess.Popen) -> None:
+class SupervisedProcess:
+    def __init__(self, *, index: int, popen: subprocess.Popen) -> None:
         self.index = index
-        self.process = process
+        self.popen = popen
         self._group_gone = False
         self._exit_code: int | None = None
 
     @classmethod
-    def spawn(cls, *, command: list[str], index: int) -> _Child:
-        process = subprocess.Popen(
+    def spawn(cls, *, command: list[str], index: int) -> SupervisedProcess:
+        popen = subprocess.Popen(
             command,
             env={**os.environ, SUBPROCESS_INDEX_ENV_VAR: str(index)},
             start_new_session=True,
         )
-        return cls(index=index, process=process)
+        return cls(index=index, popen=popen)
 
     @property
     def pid(self) -> int:
-        return self.process.pid
+        return self.popen.pid
 
     @property
     def is_running(self) -> bool:
@@ -33,7 +33,7 @@ class _Child:
 
     def record_exit(self, exit_code: int) -> None:
         self._exit_code = exit_code
-        self.process.returncode = exit_code
+        self.popen.returncode = exit_code
 
     def signal_group(self, sent_signal: signal.Signals) -> None:
         if self._group_gone:

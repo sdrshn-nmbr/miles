@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 import miles.utils.workers.process_supervisor.cli as cli_module
-from miles.utils.workers.process_supervisor.child import _Child
+from miles.utils.workers.process_supervisor.supervised_process import SupervisedProcess
 from miles.utils.workers.process_supervisor.supervisor import ProcessSupervisor, _Shutdown
 
 
@@ -108,13 +108,13 @@ def kill_process(pid: int) -> None:
         pass
 
 
-def _fake_child(pid: int, *, index: int = 0) -> _Child:
-    return _Child(index=index, process=_FakePopen(pid=pid))
+def _fake_process(pid: int, *, index: int = 0) -> SupervisedProcess:
+    return SupervisedProcess(index=index, popen=_FakePopen(pid=pid))
 
 
 def _supervisor_with_group(monkeypatch) -> _SupervisorProbe:
     supervisor = ProcessSupervisor(command=["true"], num_subprocesses=1)
-    supervisor._children = [_fake_child(PROCESS_GROUP_ID)]
+    supervisor._processes = [_fake_process(PROCESS_GROUP_ID)]
     sent: list[tuple[int, int]] = []
 
     def killpg(pid: int, sent_signal: int) -> None:
@@ -128,7 +128,7 @@ def _supervisor_with_group(monkeypatch) -> _SupervisorProbe:
 
 def _shutting_down_supervisor() -> ProcessSupervisor:
     supervisor = ProcessSupervisor(command=["true"], num_subprocesses=1)
-    supervisor._children = [_fake_child(PROCESS_GROUP_ID)]
+    supervisor._processes = [_fake_process(PROCESS_GROUP_ID)]
     supervisor._shutdown = _Shutdown(exit_code=0, kill_deadline=time.monotonic() + 60.0)
     return supervisor
 

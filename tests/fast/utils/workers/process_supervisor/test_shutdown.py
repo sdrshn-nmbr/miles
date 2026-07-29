@@ -9,7 +9,7 @@ from tests.fast.utils.workers.process_supervisor.utils import (
     GRACE_PERIOD_SECONDS,
     GRACE_PERIOD_UPPER_BOUND_SLACK_SECONDS,
     PROCESS_GROUP_ID,
-    _fake_child,
+    _fake_process,
     _modes,
     _reap_once,
     _recorded_signals,
@@ -27,7 +27,7 @@ class TestSubprocessExit:
     def test_an_exit_already_pending_wins_over_a_signal_in_the_same_poll(self, monkeypatch):
         """The loop reaps before it handles signals, so an exit already pending keeps its code."""
         probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._children = [_fake_child(CHILD_PID)]
+        probe.supervisor._processes = [_fake_process(CHILD_PID)]
         monkeypatch.setattr(os, "waitpid", _reap_once(CHILD_PID, 7 << 8))
 
         probe.supervisor._supervise([signal.SIGINT])
@@ -183,7 +183,7 @@ class TestSignalHandling:
     def test_an_exit_during_shutdown_does_not_broadcast_another_signal(self, monkeypatch):
         """Workers cleaning up after a SIGINT must not then be hit with a SIGTERM nobody sent."""
         probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._children = [_fake_child(CHILD_PID)]
+        probe.supervisor._processes = [_fake_process(CHILD_PID)]
         wait_results = iter([(CHILD_PID, 0), (0, 0)])
         monkeypatch.setattr(os, "waitpid", lambda pid, options: next(wait_results))
 
@@ -205,7 +205,7 @@ class TestSignalHandling:
     def test_the_supervise_loop_does_not_reorder_a_batch_of_signals(self, monkeypatch):
         """The seam between the handler and the loop must preserve arrival order too."""
         probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._children = [_fake_child(CHILD_PID)]
+        probe.supervisor._processes = [_fake_process(CHILD_PID)]
         monkeypatch.setattr(os, "waitpid", _WaitpidSpy([(0, 0), (CHILD_PID, 0)]))
         _sleep_spy(monkeypatch)
 
@@ -217,7 +217,7 @@ class TestSignalHandling:
     def test_the_loop_sleeps_between_polls_rather_than_spinning(self, monkeypatch):
         """Polling with no sleep would burn a whole core for the lifetime of the pod."""
         probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._children = [_fake_child(CHILD_PID)]
+        probe.supervisor._processes = [_fake_process(CHILD_PID)]
         monkeypatch.setattr(os, "waitpid", _WaitpidSpy([(0, 0), (CHILD_PID, 0)]))
         durations = _sleep_spy(monkeypatch)
 
@@ -228,7 +228,7 @@ class TestSignalHandling:
     def test_a_signal_arriving_between_two_polls_is_forwarded_too(self, monkeypatch):
         """A SIGINT delivered after the loop already slept must still reach the subprocesses."""
         probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._children = [_fake_child(CHILD_PID)]
+        probe.supervisor._processes = [_fake_process(CHILD_PID)]
         monkeypatch.setattr(os, "waitpid", _WaitpidSpy([(0, 0), (0, 0), (CHILD_PID, 0)]))
         received_signals = [signal.SIGTERM]
         _sleep_spy(monkeypatch, on_sleep=lambda count: received_signals.append(signal.SIGINT) if count == 1 else None)
