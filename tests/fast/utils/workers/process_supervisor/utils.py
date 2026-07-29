@@ -1,4 +1,24 @@
-REPO_ROOT = Path(__file__).resolve().parents[4]
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import select
+import signal
+import subprocess
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import miles.utils.workers.process_supervisor.cli as cli_module
+from miles.utils.workers.process_supervisor.supervisor import ProcessSupervisor, _Shutdown
+
+
+REPO_ROOT = Path(__file__).resolve().parents[5]
 CHILD_SCRIPT = Path(__file__).resolve().with_name("process_supervisor_child.py")
 SUPERVISOR_EXIT_TIMEOUT_SECONDS = 30.0
 SUPERVISOR_SHUTDOWN_TIMEOUT_SECONDS = 10.0

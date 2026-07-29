@@ -1,3 +1,22 @@
+from __future__ import annotations
+
+import logging
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+import pytest
+
+import miles.utils.workers.process_supervisor.supervisor as supervisor_module
+from miles.utils.workers.process_supervisor.cli import main
+from miles.utils.workers.process_supervisor.supervisor import _DEFAULT_TERMINATION_GRACE_PERIOD_SECONDS, SUBPROCESS_INDEX_ENV_VAR, ProcessSupervisor, _Child, _Shutdown
+from tests.fast.utils.workers.process_supervisor.process_supervisor_child import ENV_MARKER_VAR, STDERR_MARKER, STDOUT_MARKER
+from tests.fast.utils.workers.process_supervisor.utils import REPO_ROOT, SUPERVISOR_EXIT_TIMEOUT_SECONDS, DOCUMENTED_SUBPROCESS_INDEX_ENV_VAR, DOCUMENTED_DEFAULT_GRACE_PERIOD_SECONDS, DOCUMENTATION_PATH, PARTIAL_SPAWN_SCRIPT, PROCESS_GROUP_ID, CHILD_PID, _repo_environment, is_alive, signal_process_group, _supervisor_with_group, _record_supervisor, _raise_runtime_error, _raise_os_error, _marker_indices, _spawn_once_then_fail, _spawn_distinct_fakes, _WaitpidSpy, _FakePopen
+
+
 class TestSubprocessLaunching:
     def test_every_subprocess_gets_its_own_index_and_session(self, launch_supervisor):
         """Every index in 0..N-1 shows up exactly once, on a distinct pid that leads its own session."""

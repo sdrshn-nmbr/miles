@@ -1,3 +1,15 @@
+from __future__ import annotations
+
+import os
+import select
+import signal
+
+import pytest
+
+from miles.utils.workers.process_supervisor.signal_channel import _signal_channel
+from tests.fast.utils.workers.process_supervisor.utils import MINIMUM_WAKEUP_DRAIN_SIZE, _recording_pipe, _recording_select, _recording_set_wakeup_fd, _recording_close, _recording_read, _fail_on_call, _current_wakeup_fd, _assert_closed, _raise_os_error, _raise_keyboard_interrupt, _FakeSetWakeupFd
+
+
 @pytest.mark.usefixtures("restored_signal_state")
 class TestSignalChannel:
     def test_handler_order_is_preserved_rather_than_sorted_by_number(self):

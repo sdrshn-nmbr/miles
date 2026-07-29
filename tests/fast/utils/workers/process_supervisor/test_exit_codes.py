@@ -1,3 +1,12 @@
+from __future__ import annotations
+
+import signal
+
+import pytest
+
+from miles.utils.workers.process_supervisor.supervisor import _exit_code_from_wait_status, _first_failing_exit_code
+
+
 class TestExitCodeFromWaitStatus:
     def test_a_normal_exit_keeps_its_code(self):
         """A wait status for a normal exit decodes to the exit code itself."""

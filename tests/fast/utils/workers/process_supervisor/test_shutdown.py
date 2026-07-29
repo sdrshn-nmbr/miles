@@ -1,3 +1,14 @@
+from __future__ import annotations
+
+import os
+import signal
+import time
+
+
+from miles.utils.workers.process_supervisor.supervisor import _WAKEUP_SAFETY_INTERVAL_SECONDS, _Child
+from tests.fast.utils.workers.process_supervisor.utils import GRACE_PERIOD_SECONDS, GRACE_PERIOD_UPPER_BOUND_SLACK_SECONDS, PROCESS_GROUP_ID, CHILD_PID, wait_until, is_alive, _supervisor_with_group, _reap_once, _modes, _recorded_signals, _WaitpidSpy, _FakePopen, _ScriptedChannel, _OneWakeupChannel
+
+
 class TestSubprocessExit:
     def test_an_exit_already_pending_wins_over_a_signal_in_the_same_wakeup(self, monkeypatch):
         """The loop reaps before it handles signals, so an exit already pending keeps its code."""
