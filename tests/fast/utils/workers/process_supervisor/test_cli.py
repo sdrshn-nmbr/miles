@@ -4,9 +4,14 @@ import sys
 import time
 
 import pytest
+from tests.fast.utils.workers.process_supervisor.utils import (
+    DOCUMENTED_DEFAULT_GRACE_PERIOD_SECONDS,
+    RECORDED_SUPERVISOR_EXIT_CODE,
+    _record_supervisor,
+    _supervisor_with_group,
+)
 
 from miles.utils.workers.process_supervisor.cli import main
-from tests.fast.utils.workers.process_supervisor.utils import DOCUMENTED_DEFAULT_GRACE_PERIOD_SECONDS, RECORDED_SUPERVISOR_EXIT_CODE, _supervisor_with_group, _record_supervisor
 
 
 @pytest.mark.usefixtures("unconfigured_root_logging")
@@ -81,9 +86,7 @@ class TestMain:
         exit_code = main(["--num-subprocesses", "2", "--termination-grace-period-seconds", "1.5", "--", "sleep", "1"])
 
         assert exit_code == RECORDED_SUPERVISOR_EXIT_CODE
-        assert created == [
-            {"command": ["sleep", "1"], "num_subprocesses": 2, "termination_grace_period_seconds": 1.5}
-        ]
+        assert created == [{"command": ["sleep", "1"], "num_subprocesses": 2, "termination_grace_period_seconds": 1.5}]
 
     def test_a_separator_inside_the_supervised_command_is_left_alone(self, monkeypatch):
         """Only the first '--' splits, so the supervised command may contain its own."""

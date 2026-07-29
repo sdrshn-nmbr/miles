@@ -4,9 +4,24 @@ import os
 import signal
 import time
 
+from tests.fast.utils.workers.process_supervisor.utils import (
+    CHILD_PID,
+    GRACE_PERIOD_SECONDS,
+    GRACE_PERIOD_UPPER_BOUND_SLACK_SECONDS,
+    PROCESS_GROUP_ID,
+    _FakePopen,
+    _modes,
+    _OneWakeupChannel,
+    _reap_once,
+    _recorded_signals,
+    _ScriptedChannel,
+    _supervisor_with_group,
+    _WaitpidSpy,
+    is_alive,
+    wait_until,
+)
 
 from miles.utils.workers.process_supervisor.supervisor import _WAKEUP_SAFETY_INTERVAL_SECONDS, _Child
-from tests.fast.utils.workers.process_supervisor.utils import GRACE_PERIOD_SECONDS, GRACE_PERIOD_UPPER_BOUND_SLACK_SECONDS, PROCESS_GROUP_ID, CHILD_PID, wait_until, is_alive, _supervisor_with_group, _reap_once, _modes, _recorded_signals, _WaitpidSpy, _FakePopen, _ScriptedChannel, _OneWakeupChannel
 
 
 class TestSubprocessExit:

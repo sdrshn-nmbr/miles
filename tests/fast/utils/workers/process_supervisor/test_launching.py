@@ -9,12 +9,43 @@ import sys
 import time
 
 import pytest
+from tests.fast.utils.workers.process_supervisor.process_supervisor_child import (
+    ENV_MARKER_VAR,
+    STDERR_MARKER,
+    STDOUT_MARKER,
+)
+from tests.fast.utils.workers.process_supervisor.utils import (
+    CHILD_PID,
+    DOCUMENTATION_PATH,
+    DOCUMENTED_DEFAULT_GRACE_PERIOD_SECONDS,
+    DOCUMENTED_SUBPROCESS_INDEX_ENV_VAR,
+    PARTIAL_SPAWN_SCRIPT,
+    PROCESS_GROUP_ID,
+    REPO_ROOT,
+    SUPERVISOR_EXIT_TIMEOUT_SECONDS,
+    _FakePopen,
+    _marker_indices,
+    _raise_os_error,
+    _raise_runtime_error,
+    _record_supervisor,
+    _repo_environment,
+    _spawn_distinct_fakes,
+    _spawn_once_then_fail,
+    _supervisor_with_group,
+    _WaitpidSpy,
+    is_alive,
+    signal_process_group,
+)
 
 import miles.utils.workers.process_supervisor.supervisor as supervisor_module
 from miles.utils.workers.process_supervisor.cli import main
-from miles.utils.workers.process_supervisor.supervisor import _DEFAULT_TERMINATION_GRACE_PERIOD_SECONDS, SUBPROCESS_INDEX_ENV_VAR, ProcessSupervisor, _Child, _Shutdown
-from tests.fast.utils.workers.process_supervisor.process_supervisor_child import ENV_MARKER_VAR, STDERR_MARKER, STDOUT_MARKER
-from tests.fast.utils.workers.process_supervisor.utils import REPO_ROOT, SUPERVISOR_EXIT_TIMEOUT_SECONDS, DOCUMENTED_SUBPROCESS_INDEX_ENV_VAR, DOCUMENTED_DEFAULT_GRACE_PERIOD_SECONDS, DOCUMENTATION_PATH, PARTIAL_SPAWN_SCRIPT, PROCESS_GROUP_ID, CHILD_PID, _repo_environment, is_alive, signal_process_group, _supervisor_with_group, _record_supervisor, _raise_runtime_error, _raise_os_error, _marker_indices, _spawn_once_then_fail, _spawn_distinct_fakes, _WaitpidSpy, _FakePopen
+from miles.utils.workers.process_supervisor.supervisor import (
+    _DEFAULT_TERMINATION_GRACE_PERIOD_SECONDS,
+    SUBPROCESS_INDEX_ENV_VAR,
+    ProcessSupervisor,
+    _Child,
+    _Shutdown,
+)
 
 
 class TestSubprocessLaunching:

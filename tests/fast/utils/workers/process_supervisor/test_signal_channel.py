@@ -5,9 +5,22 @@ import select
 import signal
 
 import pytest
+from tests.fast.utils.workers.process_supervisor.utils import (
+    MINIMUM_WAKEUP_DRAIN_SIZE,
+    _assert_closed,
+    _current_wakeup_fd,
+    _fail_on_call,
+    _FakeSetWakeupFd,
+    _raise_keyboard_interrupt,
+    _raise_os_error,
+    _recording_close,
+    _recording_pipe,
+    _recording_read,
+    _recording_select,
+    _recording_set_wakeup_fd,
+)
 
 from miles.utils.workers.process_supervisor.signal_channel import _signal_channel
-from tests.fast.utils.workers.process_supervisor.utils import MINIMUM_WAKEUP_DRAIN_SIZE, _recording_pipe, _recording_select, _recording_set_wakeup_fd, _recording_close, _recording_read, _fail_on_call, _current_wakeup_fd, _assert_closed, _raise_os_error, _raise_keyboard_interrupt, _FakeSetWakeupFd
 
 
 @pytest.mark.usefixtures("restored_signal_state")

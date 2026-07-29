@@ -9,8 +9,17 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-
-from tests.fast.utils.workers.process_supervisor.utils import REPO_ROOT, CHILD_SCRIPT, SUPERVISOR_EXIT_TIMEOUT_SECONDS, SUPERVISOR_SHUTDOWN_TIMEOUT_SECONDS, SupervisorRun, _repo_environment, signal_process_group, kill_process, _current_wakeup_fd
+from tests.fast.utils.workers.process_supervisor.utils import (
+    CHILD_SCRIPT,
+    REPO_ROOT,
+    SUPERVISOR_EXIT_TIMEOUT_SECONDS,
+    SUPERVISOR_SHUTDOWN_TIMEOUT_SECONDS,
+    SupervisorRun,
+    _current_wakeup_fd,
+    _repo_environment,
+    kill_process,
+    signal_process_group,
+)
 
 
 @pytest.fixture

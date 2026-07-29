@@ -6,10 +6,33 @@ import signal
 import time
 
 import pytest
+from tests.fast.utils.workers.process_supervisor.utils import (
+    CHILD_PID,
+    EXPECTED_IDLE_WAIT_SECONDS,
+    FOURTH_PROCESS_GROUP_ID,
+    ORPHAN_PID,
+    OTHER_CHILD_PID,
+    OTHER_PROCESS_GROUP_ID,
+    PROCESS_GROUP_ID,
+    THIRD_PROCESS_GROUP_ID,
+    _FakePopen,
+    _killpg_missing_for,
+    _killpg_raising,
+    _raise_runtime_error,
+    _reap_once,
+    _shutting_down_supervisor,
+    _supervisor_with_group,
+    _WaitpidSpy,
+)
 
 import miles.utils.workers.process_supervisor.supervisor as supervisor_module
-from miles.utils.workers.process_supervisor.supervisor import _WAKEUP_SAFETY_INTERVAL_SECONDS, ProcessSupervisor, _Child, _process_group_exists, _Shutdown
-from tests.fast.utils.workers.process_supervisor.utils import EXPECTED_IDLE_WAIT_SECONDS, PROCESS_GROUP_ID, CHILD_PID, OTHER_PROCESS_GROUP_ID, THIRD_PROCESS_GROUP_ID, FOURTH_PROCESS_GROUP_ID, OTHER_CHILD_PID, ORPHAN_PID, _supervisor_with_group, _shutting_down_supervisor, _killpg_missing_for, _killpg_raising, _raise_runtime_error, _reap_once, _WaitpidSpy, _FakePopen
+from miles.utils.workers.process_supervisor.supervisor import (
+    _WAKEUP_SAFETY_INTERVAL_SECONDS,
+    ProcessSupervisor,
+    _Child,
+    _process_group_exists,
+    _Shutdown,
+)
 
 
 class TestOrphanReaping:
@@ -380,7 +403,9 @@ class TestRun:
         """Whatever the supervise loop settled on is what the container exits with."""
         probe = _supervisor_with_group(monkeypatch)
         monkeypatch.setattr(probe.supervisor, "_spawn_all", lambda: None)
-        monkeypatch.setattr(probe.supervisor, "_supervise", lambda channel: probe.supervisor._start_shutdown(exit_code=7))
+        monkeypatch.setattr(
+            probe.supervisor, "_supervise", lambda channel: probe.supervisor._start_shutdown(exit_code=7)
+        )
 
         assert probe.supervisor.run() == 7
 
@@ -389,7 +414,9 @@ class TestRun:
         trace: list[str] = []
         supervisor = ProcessSupervisor(command=["true"], num_subprocesses=1)
         supervisor._child_process_group_ids = [PROCESS_GROUP_ID]
-        monkeypatch.setattr(os, "killpg", lambda pid, sent_signal: trace.append(f"kill:{signal.Signals(sent_signal).name}"))
+        monkeypatch.setattr(
+            os, "killpg", lambda pid, sent_signal: trace.append(f"kill:{signal.Signals(sent_signal).name}")
+        )
         monkeypatch.setattr(supervisor, "_spawn_all", lambda: trace.append("spawn"))
         monkeypatch.setattr(supervisor, "_supervise", lambda channel: trace.append("supervise"))
 

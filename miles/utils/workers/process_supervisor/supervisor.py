@@ -7,7 +7,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 
-from miles.utils.workers.process_supervisor.signal_channel import _SignalChannel, _signal_channel
+from miles.utils.workers.process_supervisor.signal_channel import _signal_channel, _SignalChannel
 
 logger = logging.getLogger(__name__)
 
