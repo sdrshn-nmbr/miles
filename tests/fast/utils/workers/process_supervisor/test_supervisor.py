@@ -240,7 +240,7 @@ class TestShutdown:
         """The first cause of the shutdown is what the container reports, not whatever interrupted it."""
         _killpg_spy(monkeypatch)
         _signal_during_sleep(monkeypatch, signal.SIGINT)
-        _advancing_clock(monkeypatch)
+        _advancing_clock(monkeypatch, step_seconds=0.4)
         context = _fake_context(poll_results={0: [7]})
 
         assert _supervisor()._supervise(context) == 7
@@ -249,7 +249,7 @@ class TestShutdown:
         """A second Ctrl-C has to reach the subprocesses rather than kill the supervisor itself."""
         sent = _killpg_spy(monkeypatch)
         _signal_during_sleep(monkeypatch, signal.SIGINT)
-        _advancing_clock(monkeypatch)
+        _advancing_clock(monkeypatch, step_seconds=0.4)
         context = _fake_context(poll_results={0: [7]})
 
         _supervisor()._supervise(context)
@@ -260,7 +260,7 @@ class TestShutdown:
         """An exception escaping here would leave every descendant running with nobody watching."""
         sent = _killpg_spy(monkeypatch)
         _signal_during_sleep(monkeypatch, signal.SIGINT)
-        _advancing_clock(monkeypatch)
+        _advancing_clock(monkeypatch, step_seconds=0.4)
         context = _fake_context(poll_results={0: [7]})
 
         _supervisor()._supervise(context)
