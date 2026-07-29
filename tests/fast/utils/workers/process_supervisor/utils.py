@@ -10,9 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import miles.utils.workers.process_supervisor.cli as cli_module
-from miles.utils.workers.process_supervisor.shutdown import Shutdown
 from miles.utils.workers.process_supervisor.supervised_process import SupervisedProcess
-from miles.utils.workers.process_supervisor.supervisor import ProcessSupervisor
+from miles.utils.workers.process_supervisor.supervisor import ProcessSupervisor, Shutdown
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
 CHILD_SCRIPT = Path(__file__).resolve().with_name("process_supervisor_child.py")

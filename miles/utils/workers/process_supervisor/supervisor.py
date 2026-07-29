@@ -8,8 +8,13 @@ import time
 from collections.abc import Iterator
 from types import FrameType
 
-from miles.utils.workers.process_supervisor.shutdown import Shutdown
-from miles.utils.workers.process_supervisor.supervised_process import SupervisedProcess
+from miles.utils.workers.process_supervisor.supervised_process import (
+    SupervisedProcess,
+    any_group_alive,
+    find_running_process,
+    running_processes,
+    signal_all_groups,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -40,20 +45,17 @@ class ProcessSupervisor:
                 self._spawn_all()
                 self._supervise(received_signals)
             finally:
-                self._signal_all_process_groups(signal.SIGKILL)
+                signal_all_groups(self._processes, signal.SIGKILL)
 
         return 0 if self._shutdown is None else self._shutdown.exit_code
 
     def _spawn_all(self) -> None:
         for index in range(self._num_subprocesses):
-            try:
-                process = SupervisedProcess.spawn(command=self._command, index=index)
-            except OSError:
-                logger.exception("Cannot spawn subprocess index=%s, shutting down the ones already spawned", index)
+            process = _spawn_one(command=self._command, index=index)
+            if process is None:
                 self._shut_down_on_exit(exit_code=_SPAWN_FAILURE_EXIT_CODE)
                 return
 
-            logger.info("Spawned subprocess index=%s pid=%s", process.index, process.pid)
             self._processes.append(process)
 
     def _supervise(self, received_signals: list[int]) -> None:
@@ -62,12 +64,9 @@ class ProcessSupervisor:
             self._handle_signals(received_signals)
             self._escalate_if_grace_period_expired()
 
-            if not (self._any_process_running() or self._descendants_still_within_grace_period()):
+            if not (running_processes(self._processes) or self._descendants_still_within_grace_period()):
                 return
             time.sleep(_POLL_INTERVAL_SECONDS)
-
-    def _any_process_running(self) -> bool:
-        return any(process.is_running for process in self._processes)
 
     def _handle_signals(self, received_signals: list[int]) -> None:
         while received_signals:
@@ -77,16 +76,8 @@ class ProcessSupervisor:
 
     def _reap_exited_processes(self) -> None:
         exit_codes: list[int] = []
-        while True:
-            try:
-                pid, wait_status = os.waitpid(-1, os.WNOHANG)
-            except ChildProcessError:
-                break
-            if pid == 0:
-                break
-
-            exit_code = _exit_code_from_wait_status(wait_status)
-            process = self._find_running_process(pid)
+        for pid, exit_code in _reap_everything_exited():
+            process = find_running_process(self._processes, pid=pid)
             if process is None:
                 logger.info("Reaped orphan process pid=%s exit_code=%s", pid, exit_code)
                 continue
@@ -98,43 +89,72 @@ class ProcessSupervisor:
         if exit_codes:
             self._shut_down_on_exit(exit_code=_first_failing_exit_code(exit_codes))
 
-    def _find_running_process(self, pid: int) -> SupervisedProcess | None:
-        return next((process for process in self._processes if process.is_running and process.pid == pid), None)
-
     def _escalate_if_grace_period_expired(self) -> None:
         if self._shutdown is None or not self._shutdown.escalation_due():
             return
 
         self._shutdown.sigkill_sent = True
-        alive = sum(1 for process in self._processes if process.is_running)
+        alive = len(running_processes(self._processes))
         logger.warning("Grace period expired with %s subprocesses alive, sending SIGKILL", alive)
-        self._signal_all_process_groups(signal.SIGKILL)
+        signal_all_groups(self._processes, signal.SIGKILL)
 
     def _descendants_still_within_grace_period(self) -> bool:
         if self._shutdown is None or not self._shutdown.still_waits_for_descendants():
             return False
 
-        surviving = [process for process in self._processes if process.group_exists()]
-        return bool(surviving)
+        return any_group_alive(self._processes)
 
     def _shut_down_on_signal(self, received_signal: signal.Signals) -> None:
         self._start_shutdown(exit_code=128 + received_signal)
-        self._signal_all_process_groups(received_signal)
+        signal_all_groups(self._processes, received_signal)
 
     def _shut_down_on_exit(self, *, exit_code: int) -> None:
         if self._shutdown is not None:
             return
 
         self._start_shutdown(exit_code=exit_code)
-        self._signal_all_process_groups(signal.SIGTERM)
+        signal_all_groups(self._processes, signal.SIGTERM)
 
     def _start_shutdown(self, *, exit_code: int) -> None:
         if self._shutdown is None:
             self._shutdown = Shutdown(exit_code=exit_code, grace_period_seconds=self._termination_grace_period_seconds)
 
-    def _signal_all_process_groups(self, sent_signal: signal.Signals) -> None:
-        for process in self._processes:
-            process.signal_group(sent_signal)
+
+class Shutdown:
+    def __init__(self, *, exit_code: int, grace_period_seconds: float) -> None:
+        self.exit_code = exit_code
+        self.kill_deadline = time.monotonic() + grace_period_seconds
+        self.sigkill_sent = False
+
+    def escalation_due(self) -> bool:
+        return not self.sigkill_sent and self.kill_deadline <= time.monotonic()
+
+    def still_waits_for_descendants(self) -> bool:
+        return not self.sigkill_sent
+
+
+def _spawn_one(*, command: list[str], index: int) -> SupervisedProcess | None:
+    try:
+        process = SupervisedProcess.spawn(command=command, index=index)
+    except OSError:
+        logger.exception("Cannot spawn subprocess index=%s, shutting down the ones already spawned", index)
+        return None
+
+    logger.info("Spawned subprocess index=%s pid=%s", process.index, process.pid)
+    return process
+
+
+def _reap_everything_exited() -> list[tuple[int, int]]:
+    reaped: list[tuple[int, int]] = []
+    while True:
+        try:
+            pid, wait_status = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return reaped
+        if pid == 0:
+            return reaped
+
+        reaped.append((pid, _exit_code_from_wait_status(wait_status)))
 
 
 @contextlib.contextmanager

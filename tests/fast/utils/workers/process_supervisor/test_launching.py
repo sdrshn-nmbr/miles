@@ -39,11 +39,11 @@ from tests.fast.utils.workers.process_supervisor.utils import (
 
 import miles.utils.workers.process_supervisor.supervisor as supervisor_module
 from miles.utils.workers.process_supervisor.cli import main
-from miles.utils.workers.process_supervisor.shutdown import Shutdown
 from miles.utils.workers.process_supervisor.supervised_process import SUBPROCESS_INDEX_ENV_VAR
 from miles.utils.workers.process_supervisor.supervisor import (
     _DEFAULT_TERMINATION_GRACE_PERIOD_SECONDS,
     ProcessSupervisor,
+    Shutdown,
 )
 
 

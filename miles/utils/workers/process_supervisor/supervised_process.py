@@ -55,6 +55,23 @@ class SupervisedProcess:
         return not self._group_gone
 
 
+def running_processes(processes: list[SupervisedProcess]) -> list[SupervisedProcess]:
+    return [process for process in processes if process.is_running]
+
+
+def find_running_process(processes: list[SupervisedProcess], *, pid: int) -> SupervisedProcess | None:
+    return next((process for process in running_processes(processes) if process.pid == pid), None)
+
+
+def any_group_alive(processes: list[SupervisedProcess]) -> bool:
+    return any(process.group_exists() for process in processes)
+
+
+def signal_all_groups(processes: list[SupervisedProcess], sent_signal: signal.Signals) -> None:
+    for process in processes:
+        process.signal_group(sent_signal)
+
+
 def _process_group_exists(process_group_id: int) -> bool:
     try:
         os.killpg(process_group_id, 0)

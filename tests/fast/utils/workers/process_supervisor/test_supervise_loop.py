@@ -25,8 +25,8 @@ from tests.fast.utils.workers.process_supervisor.utils import (
 )
 
 import miles.utils.workers.process_supervisor.supervisor as supervisor_module
-from miles.utils.workers.process_supervisor.shutdown import Shutdown
-from miles.utils.workers.process_supervisor.supervisor import ProcessSupervisor
+from miles.utils.workers.process_supervisor.supervised_process import signal_all_groups
+from miles.utils.workers.process_supervisor.supervisor import ProcessSupervisor, Shutdown
 
 
 class TestOrphanReaping:
@@ -235,7 +235,7 @@ class TestDescendantGracePeriod:
         assert probed == [OTHER_PROCESS_GROUP_ID]
 
 
-class TestSignalAllProcessGroups:
+class TestSignalAllGroups:
     def test_every_group_is_signalled(self, monkeypatch):
         """A shutdown reaches all the process groups, not just the first one."""
         supervisor = ProcessSupervisor(command=["true"], num_subprocesses=2)
@@ -243,7 +243,7 @@ class TestSignalAllProcessGroups:
         sent: list[tuple[int, int]] = []
         monkeypatch.setattr(os, "killpg", lambda pid, sent_signal: sent.append((pid, sent_signal)))
 
-        supervisor._signal_all_process_groups(signal.SIGTERM)
+        signal_all_groups(supervisor._processes, signal.SIGTERM)
 
         assert sent == [(PROCESS_GROUP_ID, signal.SIGTERM), (OTHER_PROCESS_GROUP_ID, signal.SIGTERM)]
 
@@ -267,10 +267,10 @@ class TestSignalAllProcessGroups:
 
         monkeypatch.setattr(os, "killpg", killpg)
 
-        supervisor._signal_all_process_groups(signal.SIGTERM)
+        signal_all_groups(supervisor._processes, signal.SIGTERM)
         attempted_in_first_sweep = list(attempted)
         attempted.clear()
-        supervisor._signal_all_process_groups(signal.SIGTERM)
+        signal_all_groups(supervisor._processes, signal.SIGTERM)
 
         assert attempted_in_first_sweep == [
             PROCESS_GROUP_ID,
