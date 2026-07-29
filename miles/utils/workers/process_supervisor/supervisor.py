@@ -37,7 +37,7 @@ class ProcessSupervisor:
         self._termination_grace_period_seconds = termination_grace_period_seconds
 
         self._processes: list[SupervisedProcess] = []
-        self._shutdown: Shutdown | None = None
+        self._shutdown: _Shutdown | None = None
 
     def run(self) -> int:
         with _record_signals(_FORWARDED_SIGNALS) as received_signals:
@@ -117,10 +117,10 @@ class ProcessSupervisor:
 
     def _start_shutdown(self, *, exit_code: int) -> None:
         if self._shutdown is None:
-            self._shutdown = Shutdown(exit_code=exit_code, grace_period_seconds=self._termination_grace_period_seconds)
+            self._shutdown = _Shutdown(exit_code=exit_code, grace_period_seconds=self._termination_grace_period_seconds)
 
 
-class Shutdown:
+class _Shutdown:
     def __init__(self, *, exit_code: int, grace_period_seconds: float) -> None:
         self.exit_code = exit_code
         self.kill_deadline = time.monotonic() + grace_period_seconds

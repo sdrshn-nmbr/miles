@@ -11,7 +11,7 @@ from pathlib import Path
 
 import miles.utils.workers.process_supervisor.cli as cli_module
 from miles.utils.workers.process_supervisor.supervised_process import SupervisedProcess
-from miles.utils.workers.process_supervisor.supervisor import ProcessSupervisor, Shutdown
+from miles.utils.workers.process_supervisor.supervisor import ProcessSupervisor, _Shutdown
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
 CHILD_SCRIPT = Path(__file__).resolve().with_name("process_supervisor_child.py")
@@ -127,7 +127,7 @@ def _supervisor_with_group(monkeypatch) -> _SupervisorProbe:
 def _shutting_down_supervisor() -> ProcessSupervisor:
     supervisor = ProcessSupervisor(command=["true"], num_subprocesses=1)
     supervisor._processes = [_fake_process(PROCESS_GROUP_ID)]
-    supervisor._shutdown = Shutdown(exit_code=0, grace_period_seconds=60.0)
+    supervisor._shutdown = _Shutdown(exit_code=0, grace_period_seconds=60.0)
     return supervisor
 
 
