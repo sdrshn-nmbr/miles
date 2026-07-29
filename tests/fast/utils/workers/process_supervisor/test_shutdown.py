@@ -9,7 +9,7 @@ from tests.fast.utils.workers.process_supervisor.utils import (
     GRACE_PERIOD_SECONDS,
     GRACE_PERIOD_UPPER_BOUND_SLACK_SECONDS,
     PROCESS_GROUP_ID,
-    _FakePopen,
+    _fake_child,
     _modes,
     _OneWakeupChannel,
     _reap_once,
@@ -21,20 +21,20 @@ from tests.fast.utils.workers.process_supervisor.utils import (
     wait_until,
 )
 
-from miles.utils.workers.process_supervisor.supervisor import _WAKEUP_SAFETY_INTERVAL_SECONDS, _Child
+from miles.utils.workers.process_supervisor.supervisor import _WAKEUP_SAFETY_INTERVAL_SECONDS
 
 
 class TestSubprocessExit:
     def test_an_exit_already_pending_wins_over_a_signal_in_the_same_wakeup(self, monkeypatch):
         """The loop reaps before it handles signals, so an exit already pending keeps its code."""
         probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._live_children = {CHILD_PID: _Child(index=0, process=_FakePopen(pid=CHILD_PID))}
+        probe.supervisor._children = [_fake_child(CHILD_PID)]
         monkeypatch.setattr(os, "waitpid", _reap_once(CHILD_PID, 7 << 8))
 
         probe.supervisor._supervise(_OneWakeupChannel(first_wakeup=[signal.SIGINT]))
 
         assert probe.supervisor._shutdown.exit_code == 7
-        assert probe.sent == [(PROCESS_GROUP_ID, signal.SIGTERM), (PROCESS_GROUP_ID, signal.SIGINT)]
+        assert probe.sent == [(CHILD_PID, signal.SIGTERM), (CHILD_PID, signal.SIGINT)]
 
     def test_propagates_the_exit_code_of_the_one_subprocess_that_exits(self, launch_supervisor):
         """The exit code of the rank that dies is what the container exits with."""
@@ -184,14 +184,14 @@ class TestSignalHandling:
     def test_an_exit_during_shutdown_does_not_broadcast_another_signal(self, monkeypatch):
         """Workers cleaning up after a SIGINT must not then be hit with a SIGTERM nobody sent."""
         probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._live_children = {CHILD_PID: _Child(index=0, process=_FakePopen(pid=CHILD_PID))}
+        probe.supervisor._children = [_fake_child(CHILD_PID)]
         wait_results = iter([(CHILD_PID, 0), (0, 0)])
         monkeypatch.setattr(os, "waitpid", lambda pid, options: next(wait_results))
 
         probe.supervisor._shut_down_on_signal(signal.SIGINT)
         probe.supervisor._reap_exited_processes()
 
-        assert probe.sent == [(PROCESS_GROUP_ID, signal.SIGINT)]
+        assert probe.sent == [(CHILD_PID, signal.SIGINT)]
         assert probe.supervisor._shutdown.exit_code == 128 + signal.SIGINT
 
     def test_signals_are_handled_in_the_order_the_channel_reports_them(self, monkeypatch):
@@ -206,18 +206,18 @@ class TestSignalHandling:
     def test_the_supervise_loop_does_not_reorder_a_batch_of_signals(self, monkeypatch):
         """The seam between the channel and the handler must preserve arrival order too."""
         probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._live_children = {CHILD_PID: _Child(index=0, process=_FakePopen(pid=CHILD_PID))}
+        probe.supervisor._children = [_fake_child(CHILD_PID)]
         monkeypatch.setattr(os, "waitpid", _WaitpidSpy([(0, 0), (CHILD_PID, 0)]))
 
         probe.supervisor._supervise(_ScriptedChannel([[signal.SIGTERM, signal.SIGCHLD, signal.SIGINT]]))
 
-        assert probe.sent == [(PROCESS_GROUP_ID, signal.SIGTERM), (PROCESS_GROUP_ID, signal.SIGINT)]
+        assert probe.sent == [(CHILD_PID, signal.SIGTERM), (CHILD_PID, signal.SIGINT)]
         assert probe.supervisor._shutdown.exit_code == 128 + signal.SIGTERM
 
     def test_the_loop_waits_for_the_timeout_it_computed(self, monkeypatch):
         """Waiting zero instead would keep a perfectly healthy supervisor spinning on a CPU."""
         probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._live_children = {CHILD_PID: _Child(index=0, process=_FakePopen(pid=CHILD_PID))}
+        probe.supervisor._children = [_fake_child(CHILD_PID)]
         monkeypatch.setattr(os, "waitpid", _WaitpidSpy([(CHILD_PID, 0)]))
         channel = _ScriptedChannel([])
 
@@ -228,10 +228,10 @@ class TestSignalHandling:
     def test_a_later_signal_of_a_different_kind_is_forwarded_too(self, monkeypatch):
         """A SIGINT after a SIGTERM must still reach the subprocesses through the real loop."""
         probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._live_children = {CHILD_PID: _Child(index=0, process=_FakePopen(pid=CHILD_PID))}
+        probe.supervisor._children = [_fake_child(CHILD_PID)]
         monkeypatch.setattr(os, "waitpid", _WaitpidSpy([(0, 0), (0, 0), (CHILD_PID, 0)]))
 
         probe.supervisor._supervise(_ScriptedChannel([[signal.SIGTERM], [signal.SIGINT]]))
 
-        assert probe.sent == [(PROCESS_GROUP_ID, signal.SIGTERM), (PROCESS_GROUP_ID, signal.SIGINT)]
+        assert probe.sent == [(CHILD_PID, signal.SIGTERM), (CHILD_PID, signal.SIGINT)]
         assert probe.supervisor._shutdown.exit_code == 128 + signal.SIGTERM

@@ -15,7 +15,7 @@ from tests.fast.utils.workers.process_supervisor.utils import (
     OTHER_PROCESS_GROUP_ID,
     PROCESS_GROUP_ID,
     THIRD_PROCESS_GROUP_ID,
-    _FakePopen,
+    _fake_child,
     _killpg_missing_for,
     _killpg_raising,
     _raise_runtime_error,
@@ -29,8 +29,6 @@ import miles.utils.workers.process_supervisor.supervisor as supervisor_module
 from miles.utils.workers.process_supervisor.supervisor import (
     _WAKEUP_SAFETY_INTERVAL_SECONDS,
     ProcessSupervisor,
-    _Child,
-    _process_group_exists,
     _Shutdown,
 )
 
@@ -52,7 +50,7 @@ class TestOrphanReaping:
     def test_an_exit_collected_before_an_empty_child_table_still_shuts_down(self, monkeypatch):
         """A ChildProcessError arriving after a real exit must not discard that exit code."""
         probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._live_children = {CHILD_PID: _Child(index=0, process=_FakePopen(pid=CHILD_PID))}
+        probe.supervisor._children = [_fake_child(CHILD_PID)]
         monkeypatch.setattr(os, "waitpid", _WaitpidSpy([(CHILD_PID, 7 << 8), ChildProcessError()]))
 
         probe.supervisor._reap_exited_processes()
@@ -62,10 +60,7 @@ class TestOrphanReaping:
     def test_a_failure_anywhere_in_the_batch_beats_a_success(self, monkeypatch):
         """Reaping is unordered, so one failing rank in a batch decides the container's exit code."""
         probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._live_children = {
-            CHILD_PID: _Child(index=0, process=_FakePopen(pid=CHILD_PID)),
-            OTHER_CHILD_PID: _Child(index=1, process=_FakePopen(pid=OTHER_CHILD_PID)),
-        }
+        probe.supervisor._children = [_fake_child(CHILD_PID), _fake_child(OTHER_CHILD_PID, index=1)]
         monkeypatch.setattr(
             os,
             "waitpid",
@@ -79,7 +74,7 @@ class TestOrphanReaping:
     def test_an_orphan_reaped_beside_a_subprocess_does_not_supply_the_exit_code(self, monkeypatch):
         """A reparented process dying badly must not be mistaken for a rank failing."""
         probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._live_children = {CHILD_PID: _Child(index=0, process=_FakePopen(pid=CHILD_PID))}
+        probe.supervisor._children = [_fake_child(CHILD_PID)]
         wait_results = iter([(ORPHAN_PID, 9 << 8), (CHILD_PID, 3 << 8), (0, 0)])
         monkeypatch.setattr(os, "waitpid", lambda pid, options: next(wait_results))
 
@@ -90,13 +85,13 @@ class TestOrphanReaping:
     def test_a_reaped_subprocess_stops_being_live_and_records_its_code(self, monkeypatch):
         """The loop terminates on an empty live set, so a reaped child must be removed from it."""
         probe = _supervisor_with_group(monkeypatch)
-        child = _Child(index=0, process=_FakePopen(pid=CHILD_PID))
-        probe.supervisor._live_children = {CHILD_PID: child}
+        child = _fake_child(CHILD_PID)
+        probe.supervisor._children = [child]
         monkeypatch.setattr(os, "waitpid", _reap_once(CHILD_PID, 3 << 8))
 
         probe.supervisor._reap_exited_processes()
 
-        assert probe.supervisor._live_children == {}
+        assert child.is_running is False
         assert child.process.returncode == 3
 
     def test_an_unexpected_wait_failure_is_not_mistaken_for_an_empty_child_table(self, monkeypatch):
@@ -110,10 +105,7 @@ class TestOrphanReaping:
     def test_the_earliest_failing_exit_in_the_batch_is_the_one_reported(self, monkeypatch):
         """The batch keeps reap order, so the exit code must come from its front, not its back."""
         probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._live_children = {
-            CHILD_PID: _Child(index=0, process=_FakePopen(pid=CHILD_PID)),
-            OTHER_CHILD_PID: _Child(index=1, process=_FakePopen(pid=OTHER_CHILD_PID)),
-        }
+        probe.supervisor._children = [_fake_child(CHILD_PID), _fake_child(OTHER_CHILD_PID, index=1)]
         monkeypatch.setattr(os, "waitpid", _WaitpidSpy([(CHILD_PID, 7 << 8), (OTHER_CHILD_PID, 9 << 8), (0, 0)]))
 
         probe.supervisor._reap_exited_processes()
@@ -238,7 +230,7 @@ class TestDescendantGracePeriod:
     def test_a_supervisor_that_is_not_shutting_down_waits_for_no_descendants(self):
         """Descendants only hold the loop open while a shutdown is in flight."""
         supervisor = ProcessSupervisor(command=["true"], num_subprocesses=1)
-        supervisor._child_process_group_ids = [PROCESS_GROUP_ID]
+        supervisor._children = [_fake_child(PROCESS_GROUP_ID)]
 
         assert supervisor._descendants_still_within_grace_period() is False
 
@@ -269,56 +261,45 @@ class TestDescendantGracePeriod:
         assert supervisor._descendants_still_within_grace_period() is False
         assert probed == []
 
-    def test_only_the_surviving_groups_are_kept(self, monkeypatch):
-        """Pruning must rewrite the list precisely rather than keeping or clearing all of it."""
+    def test_only_the_surviving_groups_are_probed_again(self, monkeypatch):
+        """A group probed as gone is remembered rather than probed on every later pass."""
         supervisor = _shutting_down_supervisor()
-        supervisor._child_process_group_ids = [PROCESS_GROUP_ID, OTHER_PROCESS_GROUP_ID, THIRD_PROCESS_GROUP_ID]
+        supervisor._children = [
+            _fake_child(PROCESS_GROUP_ID),
+            _fake_child(OTHER_PROCESS_GROUP_ID, index=1),
+            _fake_child(THIRD_PROCESS_GROUP_ID, index=2),
+        ]
         monkeypatch.setattr(os, "killpg", _killpg_missing_for({PROCESS_GROUP_ID, THIRD_PROCESS_GROUP_ID}))
 
         assert supervisor._descendants_still_within_grace_period() is True
-        assert supervisor._child_process_group_ids == [OTHER_PROCESS_GROUP_ID]
+
+        probed: list[int] = []
+        monkeypatch.setattr(os, "killpg", lambda pid, sent_signal: probed.append(pid))
+
+        assert supervisor._descendants_still_within_grace_period() is True
+        assert probed == [OTHER_PROCESS_GROUP_ID]
 
 
-class TestSignallingChildProcessGroups:
+class TestSignalAllChildGroups:
     def test_every_group_is_signalled(self, monkeypatch):
         """A shutdown reaches all the process groups, not just the first one."""
         supervisor = ProcessSupervisor(command=["true"], num_subprocesses=2)
-        supervisor._child_process_group_ids = [PROCESS_GROUP_ID, OTHER_PROCESS_GROUP_ID]
+        supervisor._children = [_fake_child(PROCESS_GROUP_ID), _fake_child(OTHER_PROCESS_GROUP_ID, index=1)]
         sent: list[tuple[int, int]] = []
         monkeypatch.setattr(os, "killpg", lambda pid, sent_signal: sent.append((pid, sent_signal)))
 
-        supervisor._signal_child_process_groups(signal.SIGTERM)
+        supervisor._signal_all_child_groups(signal.SIGTERM)
 
         assert sent == [(PROCESS_GROUP_ID, signal.SIGTERM), (OTHER_PROCESS_GROUP_ID, signal.SIGTERM)]
 
-    def test_a_group_that_is_already_gone_is_forgotten(self, monkeypatch):
-        """Dropping vanished groups is what stops a recycled pgid from being signalled later."""
-        supervisor = ProcessSupervisor(command=["true"], num_subprocesses=2)
-        supervisor._child_process_group_ids = [PROCESS_GROUP_ID, OTHER_PROCESS_GROUP_ID]
-        monkeypatch.setattr(os, "killpg", _killpg_missing_for({PROCESS_GROUP_ID}))
-
-        supervisor._signal_child_process_groups(signal.SIGTERM)
-
-        assert supervisor._child_process_group_ids == [OTHER_PROCESS_GROUP_ID]
-
-    def test_a_group_we_are_not_allowed_to_signal_is_kept(self, monkeypatch):
-        """A group that exists but rejects the signal is still alive and must stay on the list."""
-        supervisor = ProcessSupervisor(command=["true"], num_subprocesses=1)
-        supervisor._child_process_group_ids = [PROCESS_GROUP_ID]
-        monkeypatch.setattr(os, "killpg", _killpg_raising(PermissionError()))
-
-        supervisor._signal_child_process_groups(signal.SIGTERM)
-
-        assert supervisor._child_process_group_ids == [PROCESS_GROUP_ID]
-
-    def test_a_mixed_list_is_rewritten_precisely_and_in_order(self, monkeypatch):
-        """One vanished group must not abort the sweep or reorder the groups that remain."""
+    def test_a_vanished_group_does_not_abort_the_sweep_or_reorder_it(self, monkeypatch):
+        """One vanished group must not stop the remaining groups from being signalled in order."""
         supervisor = ProcessSupervisor(command=["true"], num_subprocesses=4)
-        supervisor._child_process_group_ids = [
-            PROCESS_GROUP_ID,
-            OTHER_PROCESS_GROUP_ID,
-            THIRD_PROCESS_GROUP_ID,
-            FOURTH_PROCESS_GROUP_ID,
+        supervisor._children = [
+            _fake_child(PROCESS_GROUP_ID),
+            _fake_child(OTHER_PROCESS_GROUP_ID, index=1),
+            _fake_child(THIRD_PROCESS_GROUP_ID, index=2),
+            _fake_child(FOURTH_PROCESS_GROUP_ID, index=3),
         ]
         attempted: list[int] = []
 
@@ -331,62 +312,22 @@ class TestSignallingChildProcessGroups:
 
         monkeypatch.setattr(os, "killpg", killpg)
 
-        supervisor._signal_child_process_groups(signal.SIGTERM)
+        supervisor._signal_all_child_groups(signal.SIGTERM)
+        attempted_in_first_sweep = list(attempted)
+        attempted.clear()
+        supervisor._signal_all_child_groups(signal.SIGTERM)
 
-        assert attempted == [
+        assert attempted_in_first_sweep == [
             PROCESS_GROUP_ID,
             OTHER_PROCESS_GROUP_ID,
             THIRD_PROCESS_GROUP_ID,
             FOURTH_PROCESS_GROUP_ID,
         ]
-        assert supervisor._child_process_group_ids == [
+        assert attempted == [
             PROCESS_GROUP_ID,
             THIRD_PROCESS_GROUP_ID,
             FOURTH_PROCESS_GROUP_ID,
         ]
-
-    def test_an_unexpected_kill_failure_is_not_swallowed(self, monkeypatch):
-        """Only "already gone" and "not allowed" are expected; anything else is a real bug."""
-        supervisor = ProcessSupervisor(command=["true"], num_subprocesses=1)
-        supervisor._child_process_group_ids = [PROCESS_GROUP_ID]
-        monkeypatch.setattr(os, "killpg", _killpg_raising(OSError("kill failed")))
-
-        with pytest.raises(OSError):
-            supervisor._signal_child_process_groups(signal.SIGTERM)
-
-
-class TestProcessGroupExists:
-    def test_the_group_of_the_running_test_exists(self):
-        """The liveness probe agrees with reality for a group that is definitely alive."""
-        assert _process_group_exists(os.getpgrp()) is True
-
-    def test_a_missing_group_does_not_exist(self, monkeypatch):
-        """A pgid whose last member has been reaped is reported as gone."""
-        monkeypatch.setattr(os, "killpg", _killpg_raising(ProcessLookupError()))
-
-        assert _process_group_exists(PROCESS_GROUP_ID) is False
-
-    def test_a_group_we_may_not_signal_still_exists(self, monkeypatch):
-        """Permission denied proves the group is alive rather than proving it is gone."""
-        monkeypatch.setattr(os, "killpg", _killpg_raising(PermissionError()))
-
-        assert _process_group_exists(PROCESS_GROUP_ID) is True
-
-    def test_an_unexpected_probe_failure_is_not_read_as_alive(self, monkeypatch):
-        """Reporting a group alive because the probe itself broke would hang the shutdown."""
-        monkeypatch.setattr(os, "killpg", _killpg_raising(OSError("probe failed")))
-
-        with pytest.raises(OSError):
-            _process_group_exists(PROCESS_GROUP_ID)
-
-    def test_the_probe_does_not_actually_signal_the_group(self, monkeypatch):
-        """Probing with a real signal would terminate descendants that are still cleaning up."""
-        probed: list[tuple[int, int]] = []
-        monkeypatch.setattr(os, "killpg", lambda pid, sent_signal: probed.append((pid, sent_signal)))
-
-        _process_group_exists(PROCESS_GROUP_ID)
-
-        assert probed == [(PROCESS_GROUP_ID, 0)]
 
 
 @pytest.mark.usefixtures("restored_signal_state")
@@ -413,7 +354,7 @@ class TestRun:
         """Sweeping before the loop would miss every group the loop itself created."""
         trace: list[str] = []
         supervisor = ProcessSupervisor(command=["true"], num_subprocesses=1)
-        supervisor._child_process_group_ids = [PROCESS_GROUP_ID]
+        supervisor._children = [_fake_child(PROCESS_GROUP_ID)]
         monkeypatch.setattr(
             os, "killpg", lambda pid, sent_signal: trace.append(f"kill:{signal.Signals(sent_signal).name}")
         )

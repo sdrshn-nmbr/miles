@@ -23,7 +23,7 @@ from tests.fast.utils.workers.process_supervisor.utils import (
     PROCESS_GROUP_ID,
     REPO_ROOT,
     SUPERVISOR_EXIT_TIMEOUT_SECONDS,
-    _FakePopen,
+    _fake_child,
     _marker_indices,
     _raise_os_error,
     _raise_runtime_error,
@@ -38,12 +38,11 @@ from tests.fast.utils.workers.process_supervisor.utils import (
 )
 
 import miles.utils.workers.process_supervisor.supervisor as supervisor_module
+from miles.utils.workers.process_supervisor.child import SUBPROCESS_INDEX_ENV_VAR
 from miles.utils.workers.process_supervisor.cli import main
 from miles.utils.workers.process_supervisor.supervisor import (
     _DEFAULT_TERMINATION_GRACE_PERIOD_SECONDS,
-    SUBPROCESS_INDEX_ENV_VAR,
     ProcessSupervisor,
-    _Child,
     _Shutdown,
 )
 
@@ -198,17 +197,17 @@ class TestSubprocessLaunching:
         with caplog.at_level(logging.INFO, logger=supervisor_module.__name__):
             supervisor._spawn_all()
 
-        assert [child.index for child in supervisor._live_children.values()] == [0, 1, 2]
+        assert [child.index for child in supervisor._children] == [0, 1, 2]
         expected_lines = [
             f"Spawned subprocess index={child.index} pid={child.process.pid}"
-            for child in supervisor._live_children.values()
+            for child in supervisor._children
         ]
         assert [line in caplog.text for line in expected_lines] == [True] * 3
 
     def test_the_exit_log_names_the_index_of_the_subprocess_that_died(self, monkeypatch, caplog):
         """An operator reads this line to find out which rank went down first."""
         probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._live_children = {CHILD_PID: _Child(index=2, process=_FakePopen(pid=CHILD_PID))}
+        probe.supervisor._children = [_fake_child(CHILD_PID, index=2)]
         monkeypatch.setattr(os, "waitpid", _WaitpidSpy([(CHILD_PID, 7 << 8)]))
 
         with caplog.at_level(logging.WARNING, logger=supervisor_module.__name__):
@@ -241,7 +240,7 @@ class TestSubprocessLaunching:
     def test_the_shutdown_path_is_narrated_in_the_log(self, monkeypatch, caplog):
         """An operator reconstructs why a pod died from the forwarded signal and the escalation."""
         probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._live_children = {CHILD_PID: _Child(index=0, process=_FakePopen(pid=CHILD_PID))}
+        probe.supervisor._children = [_fake_child(CHILD_PID)]
         probe.supervisor._shutdown = _Shutdown(exit_code=0, kill_deadline=time.monotonic() - 1.0)
 
         with caplog.at_level(logging.INFO, logger=supervisor_module.__name__):
