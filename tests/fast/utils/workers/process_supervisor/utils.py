@@ -1,18 +1,14 @@
 from __future__ import annotations
 
-import contextlib
 import json
 import os
-import select
 import signal
 import subprocess
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
-import pytest
 
 import miles.utils.workers.process_supervisor.cli as cli_module
 from miles.utils.workers.process_supervisor.child import _Child
@@ -28,8 +24,6 @@ GRACE_PERIOD_UPPER_BOUND_SLACK_SECONDS = 3.0
 DOCUMENTED_SUBPROCESS_INDEX_ENV_VAR = "MILES_SUPERVISOR_SUBPROCESS_INDEX"
 DOCUMENTED_DEFAULT_GRACE_PERIOD_SECONDS = 30.0
 DOCUMENTATION_PATH = REPO_ROOT / "docs" / "developer" / "process-supervisor.md"
-MINIMUM_WAKEUP_DRAIN_SIZE = 4096
-EXPECTED_IDLE_WAIT_SECONDS = 60.0
 PARTIAL_SPAWN_SCRIPT = Path(__file__).resolve().with_name("process_supervisor_partial_spawn.py")
 PROCESS_GROUP_ID = 4001
 CHILD_PID = 4002
@@ -139,6 +133,18 @@ def _shutting_down_supervisor() -> ProcessSupervisor:
     return supervisor
 
 
+def _sleep_spy(monkeypatch, *, on_sleep: Callable[[int], None] | None = None) -> list[float]:
+    durations: list[float] = []
+
+    def sleep(duration: float) -> None:
+        durations.append(duration)
+        if on_sleep is not None:
+            on_sleep(len(durations))
+
+    monkeypatch.setattr(time, "sleep", sleep)
+    return durations
+
+
 def _killpg_missing_for(missing_group_ids: set[int]) -> Callable[[int, int], None]:
     def killpg(process_group_id: int, sent_signal: int) -> None:
         if process_group_id in missing_group_ids:
@@ -168,103 +174,12 @@ def _record_supervisor(monkeypatch) -> list[dict]:
     return created
 
 
-def _recording_pipe(opened_fds: list[tuple[int, int]]) -> Callable[[], tuple[int, int]]:
-    original_pipe = os.pipe
-
-    def pipe() -> tuple[int, int]:
-        fds = original_pipe()
-        opened_fds.append(fds)
-        return fds
-
-    return pipe
-
-
-def _recording_select(recorded: list[tuple[list[int], list[int], list[int], float]]) -> Callable[..., tuple]:
-    original_select = select.select
-
-    def spy(read_fds, write_fds, error_fds, timeout):
-        recorded.append((list(read_fds), list(write_fds), list(error_fds), timeout))
-        return original_select(read_fds, write_fds, error_fds, 0.0)
-
-    return spy
-
-
-def _recording_set_wakeup_fd(steps: list[str]) -> Callable[[int], int]:
-    original_set_wakeup_fd = signal.set_wakeup_fd
-
-    def set_wakeup_fd(fd: int) -> int:
-        steps.append("set_wakeup_fd")
-        return original_set_wakeup_fd(fd)
-
-    return set_wakeup_fd
-
-
-def _recording_close(steps: list[str]) -> Callable[[int], None]:
-    original_close = os.close
-
-    def close(fd: int) -> None:
-        steps.append("close")
-        original_close(fd)
-
-    return close
-
-
-def _recording_read(requested_sizes: list[int]) -> Callable[[int, int], bytes]:
-    original_read = os.read
-
-    def read(fd: int, size: int) -> bytes:
-        requested_sizes.append(size)
-        return original_read(fd, size)
-
-    return read
-
-
-def _fail_on_call(failing_call: int, original: Callable[..., Any]) -> Callable[..., Any]:
-    calls = 0
-
-    def wrapper(*args, **kwargs) -> Any:
-        nonlocal calls
-        calls += 1
-        if calls == failing_call:
-            raise OSError("call failed")
-        return original(*args, **kwargs)
-
-    return wrapper
-
-
-def _current_wakeup_fd() -> int:
-    wakeup_fd = signal.set_wakeup_fd(-1)
-    with contextlib.suppress(OSError, ValueError):
-        signal.set_wakeup_fd(wakeup_fd)
-    return wakeup_fd
-
-
-def _assert_closed(fds: tuple[int, int]) -> None:
-    for fd in fds:
-        with pytest.raises(OSError):
-            os.fstat(fd)
-
-
 def _raise_runtime_error(*args, **kwargs) -> None:
     raise RuntimeError("supervision failed")
 
 
 def _raise_os_error(*args, **kwargs) -> None:
     raise OSError("cannot install the handler")
-
-
-def _raise_keyboard_interrupt(*args, **kwargs) -> None:
-    raise KeyboardInterrupt()
-
-
-class _FakeSetWakeupFd:
-    def __init__(self, *, previous_fd: int) -> None:
-        self._previous_fd = previous_fd
-        self.calls: list[int] = []
-
-    def __call__(self, fd: int) -> int:
-        self.calls.append(fd)
-        return self._previous_fd
 
 
 def _reap_once(pid: int, wait_status: int) -> Callable[[int, int], tuple[int, int]]:
@@ -337,26 +252,6 @@ class _WaitpidSpy:
 class _FakePopen:
     pid: int
     returncode: int | None = None
-
-
-@dataclass
-class _ScriptedChannel:
-    wakeups: list[list[int]]
-    timeouts: list[float] = field(default_factory=list)
-
-    def wait(self, timeout: float) -> list[int]:
-        self.timeouts.append(timeout)
-        return self.wakeups.pop(0) if self.wakeups else []
-
-
-@dataclass
-class _OneWakeupChannel:
-    first_wakeup: list[int]
-    waits: int = 0
-
-    def wait(self, timeout: float) -> list[int]:
-        self.waits += 1
-        return self.first_wakeup if self.waits == 1 else []
 
 
 @dataclass

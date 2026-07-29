@@ -15,7 +15,6 @@ from tests.fast.utils.workers.process_supervisor.utils import (
     SUPERVISOR_EXIT_TIMEOUT_SECONDS,
     SUPERVISOR_SHUTDOWN_TIMEOUT_SECONDS,
     SupervisorRun,
-    _current_wakeup_fd,
     _repo_environment,
     kill_process,
     signal_process_group,
@@ -84,15 +83,10 @@ def unconfigured_root_logging(monkeypatch) -> None:
 
 @pytest.fixture
 def restored_signal_state() -> Iterator[None]:
-    watched = (signal.SIGURG, signal.SIGWINCH, signal.SIGTERM, signal.SIGINT, signal.SIGCHLD)
+    watched = (signal.SIGURG, signal.SIGWINCH, signal.SIGTERM, signal.SIGINT)
     previous_handlers = {signum: signal.getsignal(signum) for signum in watched}
-    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, [])
-    previous_wakeup_fd = _current_wakeup_fd()
 
     yield
 
     for signum, previous_handler in previous_handlers.items():
         signal.signal(signum, previous_handler)
-    signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
-    with contextlib.suppress(OSError, ValueError):
-        signal.set_wakeup_fd(previous_wakeup_fd)

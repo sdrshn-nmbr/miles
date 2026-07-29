@@ -8,7 +8,6 @@ import time
 import pytest
 from tests.fast.utils.workers.process_supervisor.utils import (
     CHILD_PID,
-    EXPECTED_IDLE_WAIT_SECONDS,
     FOURTH_PROCESS_GROUP_ID,
     ORPHAN_PID,
     OTHER_CHILD_PID,
@@ -26,11 +25,7 @@ from tests.fast.utils.workers.process_supervisor.utils import (
 )
 
 import miles.utils.workers.process_supervisor.supervisor as supervisor_module
-from miles.utils.workers.process_supervisor.supervisor import (
-    _WAKEUP_SAFETY_INTERVAL_SECONDS,
-    ProcessSupervisor,
-    _Shutdown,
-)
+from miles.utils.workers.process_supervisor.supervisor import ProcessSupervisor, _Shutdown
 
 
 class TestOrphanReaping:
@@ -122,47 +117,6 @@ class TestOrphanReaping:
 
         assert supervisor._shutdown is None
         assert spy.calls == [(-1, os.WNOHANG)]
-
-
-class TestWaitTimeout:
-    def test_an_idle_supervisor_waits_the_safety_interval(self):
-        """A short idle wait would burn a core doing nothing for the whole run."""
-        supervisor = ProcessSupervisor(command=["true"], num_subprocesses=1)
-
-        assert _WAKEUP_SAFETY_INTERVAL_SECONDS == EXPECTED_IDLE_WAIT_SECONDS
-        assert supervisor._wait_timeout() == EXPECTED_IDLE_WAIT_SECONDS
-
-    def test_a_pending_kill_deadline_shortens_the_wait(self, monkeypatch):
-        """The loop must wake up in time to escalate rather than sleeping past the deadline."""
-        supervisor = ProcessSupervisor(command=["true"], num_subprocesses=1)
-        frozen_now = time.monotonic()
-        supervisor._shutdown = _Shutdown(exit_code=0, kill_deadline=frozen_now + 0.05)
-        monkeypatch.setattr(time, "monotonic", lambda: frozen_now)
-
-        assert supervisor._wait_timeout() == pytest.approx(0.05)
-
-    def test_a_distant_kill_deadline_does_not_lengthen_the_wait(self, monkeypatch):
-        """The safety interval stays an upper bound so orphan exits are noticed promptly."""
-        supervisor = ProcessSupervisor(command=["true"], num_subprocesses=1)
-        frozen_now = time.monotonic()
-        supervisor._shutdown = _Shutdown(exit_code=0, kill_deadline=frozen_now + EXPECTED_IDLE_WAIT_SECONDS * 10)
-        monkeypatch.setattr(time, "monotonic", lambda: frozen_now)
-
-        assert supervisor._wait_timeout() == EXPECTED_IDLE_WAIT_SECONDS
-
-    def test_an_expired_kill_deadline_does_not_wait_at_all(self):
-        """Once the deadline has passed the loop must escalate on this iteration."""
-        supervisor = ProcessSupervisor(command=["true"], num_subprocesses=1)
-        supervisor._shutdown = _Shutdown(exit_code=0, kill_deadline=time.monotonic() - 1.0)
-
-        assert supervisor._wait_timeout() == 0.0
-
-    def test_the_wait_stops_being_zero_once_sigkill_has_been_sent(self):
-        """A past deadline with the SIGKILL already sent must not spin the loop at full speed."""
-        supervisor = ProcessSupervisor(command=["true"], num_subprocesses=1)
-        supervisor._shutdown = _Shutdown(exit_code=0, kill_deadline=time.monotonic() - 1.0, sigkill_sent=True)
-
-        assert supervisor._wait_timeout() == EXPECTED_IDLE_WAIT_SECONDS
 
 
 class TestGracePeriodEscalation:
@@ -336,7 +290,7 @@ class TestRun:
         """Without a recorded shutdown there is no failure to report."""
         supervisor = ProcessSupervisor(command=["true"], num_subprocesses=1)
         monkeypatch.setattr(supervisor, "_spawn_all", lambda: None)
-        monkeypatch.setattr(supervisor, "_supervise", lambda channel: None)
+        monkeypatch.setattr(supervisor, "_supervise", lambda received_signals: None)
 
         assert supervisor.run() == 0
 
@@ -345,7 +299,7 @@ class TestRun:
         probe = _supervisor_with_group(monkeypatch)
         monkeypatch.setattr(probe.supervisor, "_spawn_all", lambda: None)
         monkeypatch.setattr(
-            probe.supervisor, "_supervise", lambda channel: probe.supervisor._start_shutdown(exit_code=7)
+            probe.supervisor, "_supervise", lambda received_signals: probe.supervisor._start_shutdown(exit_code=7)
         )
 
         assert probe.supervisor.run() == 7
@@ -359,7 +313,7 @@ class TestRun:
             os, "killpg", lambda pid, sent_signal: trace.append(f"kill:{signal.Signals(sent_signal).name}")
         )
         monkeypatch.setattr(supervisor, "_spawn_all", lambda: trace.append("spawn"))
-        monkeypatch.setattr(supervisor, "_supervise", lambda channel: trace.append("supervise"))
+        monkeypatch.setattr(supervisor, "_supervise", lambda received_signals: trace.append("supervise"))
 
         supervisor.run()
 

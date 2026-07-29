@@ -1,19 +1,21 @@
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import signal
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
+from types import FrameType
 
 from miles.utils.workers.process_supervisor.child import _Child
-from miles.utils.workers.process_supervisor.signal_channel import _signal_channel, _SignalChannel
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_TERMINATION_GRACE_PERIOD_SECONDS = 30.0
 _FORWARDED_SIGNALS = (signal.SIGTERM, signal.SIGINT)
-_WAKEUP_SAFETY_INTERVAL_SECONDS = 60.0
+_POLL_INTERVAL_SECONDS = 0.5
 _SPAWN_FAILURE_EXIT_CODE = 1
 
 
@@ -33,10 +35,10 @@ class ProcessSupervisor:
         self._shutdown: _Shutdown | None = None
 
     def run(self) -> int:
-        with _signal_channel((*_FORWARDED_SIGNALS, signal.SIGCHLD)) as channel:
+        with _record_signals(_FORWARDED_SIGNALS) as received_signals:
             try:
                 self._spawn_all()
-                self._supervise(channel)
+                self._supervise(received_signals)
             finally:
                 self._signal_all_child_groups(signal.SIGKILL)
 
@@ -54,30 +56,24 @@ class ProcessSupervisor:
             logger.info("Spawned subprocess index=%s pid=%s", child.index, child.pid)
             self._children.append(child)
 
-    def _supervise(self, channel: _SignalChannel) -> None:
-        while self._any_child_running() or self._descendants_still_within_grace_period():
-            received_signals = channel.wait(self._wait_timeout())
+    def _supervise(self, received_signals: list[int]) -> None:
+        while True:
             self._reap_exited_processes()
             self._handle_signals(received_signals)
             self._escalate_if_grace_period_expired()
+
+            if not (self._any_child_running() or self._descendants_still_within_grace_period()):
+                return
+            time.sleep(_POLL_INTERVAL_SECONDS)
 
     def _any_child_running(self) -> bool:
         return any(child.is_running for child in self._children)
 
     def _handle_signals(self, received_signals: list[int]) -> None:
-        for signum in received_signals:
-            if signum not in _FORWARDED_SIGNALS:
-                continue
-
-            logger.info("Received %s, forwarding it to every subprocess", signal.Signals(signum).name)
-            self._shut_down_on_signal(signal.Signals(signum))
-
-    def _wait_timeout(self) -> float:
-        if self._shutdown is None or self._shutdown.sigkill_sent:
-            return _WAKEUP_SAFETY_INTERVAL_SECONDS
-
-        remaining_grace = max(0.0, self._shutdown.kill_deadline - time.monotonic())
-        return min(_WAKEUP_SAFETY_INTERVAL_SECONDS, remaining_grace)
+        while received_signals:
+            received = signal.Signals(received_signals.pop(0))
+            logger.info("Received %s, forwarding it to every subprocess", received.name)
+            self._shut_down_on_signal(received)
 
     def _reap_exited_processes(self) -> None:
         exit_codes: list[int] = []
@@ -146,6 +142,21 @@ class ProcessSupervisor:
     def _signal_all_child_groups(self, sent_signal: signal.Signals) -> None:
         for child in self._children:
             child.signal_group(sent_signal)
+
+
+@contextlib.contextmanager
+def _record_signals(signums: tuple[signal.Signals, ...]) -> Iterator[list[int]]:
+    received: list[int] = []
+
+    def note(signum: int, frame: FrameType | None) -> None:
+        received.append(signum)
+
+    previous_handlers = {signum: signal.signal(signum, note) for signum in signums}
+    try:
+        yield received
+    finally:
+        for signum, previous_handler in previous_handlers.items():
+            signal.signal(signum, previous_handler)
 
 
 def _exit_code_from_wait_status(wait_status: int) -> int:
