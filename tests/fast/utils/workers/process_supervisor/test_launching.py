@@ -29,6 +29,7 @@ from tests.fast.utils.workers.process_supervisor.utils import (
     _raise_runtime_error,
     _record_supervisor,
     _repo_environment,
+    _signal_sink,
     _spawn_distinct_fakes,
     _spawn_once_then_fail,
     _supervisor_with_group,
@@ -243,7 +244,7 @@ class TestSubprocessLaunching:
         probe.supervisor._shutdown = _Shutdown(exit_code=0, grace_period_seconds=-1.0)
 
         with caplog.at_level(logging.INFO, logger=supervisor_module.__name__):
-            probe.supervisor._handle_signals([signal.SIGTERM])
+            probe.supervisor._handle_signals(_signal_sink(signal.SIGTERM))
             probe.supervisor._escalate_if_grace_period_expired()
 
         assert "Received SIGTERM" in caplog.text

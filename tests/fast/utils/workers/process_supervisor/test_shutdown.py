@@ -13,6 +13,7 @@ from tests.fast.utils.workers.process_supervisor.utils import (
     _modes,
     _reap_once,
     _recorded_signals,
+    _signal_sink,
     _sleep_spy,
     _supervisor_with_group,
     _WaitpidSpy,
@@ -30,7 +31,7 @@ class TestSubprocessExit:
         probe.supervisor._processes = [_fake_process(CHILD_PID)]
         monkeypatch.setattr(os, "waitpid", _reap_once(CHILD_PID, 7 << 8))
 
-        probe.supervisor._supervise([signal.SIGINT])
+        probe.supervisor._supervise(_signal_sink(signal.SIGINT))
 
         assert probe.supervisor._shutdown.exit_code == 7
         assert probe.sent == [(CHILD_PID, signal.SIGTERM), (CHILD_PID, signal.SIGINT)]
@@ -164,7 +165,7 @@ class TestSignalHandling:
         """Two SIGINTs in one batch are two real deliveries; deduplicating them would swallow one."""
         probe = _supervisor_with_group(monkeypatch)
 
-        probe.supervisor._handle_signals([signal.SIGINT, signal.SIGINT])
+        probe.supervisor._handle_signals(_signal_sink(signal.SIGINT, signal.SIGINT))
 
         assert probe.sent == [(PROCESS_GROUP_ID, signal.SIGINT), (PROCESS_GROUP_ID, signal.SIGINT)]
 
@@ -197,7 +198,7 @@ class TestSignalHandling:
         """A SIGTERM handled before a SIGINT fixes the exit code at 143 rather than 130."""
         probe = _supervisor_with_group(monkeypatch)
 
-        probe.supervisor._handle_signals([signal.SIGTERM, signal.SIGINT])
+        probe.supervisor._handle_signals(_signal_sink(signal.SIGTERM, signal.SIGINT))
 
         assert probe.sent == [(PROCESS_GROUP_ID, signal.SIGTERM), (PROCESS_GROUP_ID, signal.SIGINT)]
         assert probe.supervisor._shutdown.exit_code == 128 + signal.SIGTERM
@@ -209,7 +210,7 @@ class TestSignalHandling:
         monkeypatch.setattr(os, "waitpid", _WaitpidSpy([(0, 0), (CHILD_PID, 0)]))
         _sleep_spy(monkeypatch)
 
-        probe.supervisor._supervise([signal.SIGTERM, signal.SIGINT])
+        probe.supervisor._supervise(_signal_sink(signal.SIGTERM, signal.SIGINT))
 
         assert probe.sent == [(CHILD_PID, signal.SIGTERM), (CHILD_PID, signal.SIGINT)]
         assert probe.supervisor._shutdown.exit_code == 128 + signal.SIGTERM
@@ -221,7 +222,7 @@ class TestSignalHandling:
         monkeypatch.setattr(os, "waitpid", _WaitpidSpy([(0, 0), (CHILD_PID, 0)]))
         durations = _sleep_spy(monkeypatch)
 
-        probe.supervisor._supervise([])
+        probe.supervisor._supervise(_signal_sink())
 
         assert durations == [_POLL_INTERVAL_SECONDS]
 
@@ -230,8 +231,8 @@ class TestSignalHandling:
         probe = _supervisor_with_group(monkeypatch)
         probe.supervisor._processes = [_fake_process(CHILD_PID)]
         monkeypatch.setattr(os, "waitpid", _WaitpidSpy([(0, 0), (0, 0), (CHILD_PID, 0)]))
-        received_signals = [signal.SIGTERM]
-        _sleep_spy(monkeypatch, on_sleep=lambda count: received_signals.append(signal.SIGINT) if count == 1 else None)
+        received_signals = _signal_sink(signal.SIGTERM)
+        _sleep_spy(monkeypatch, on_sleep=lambda count: received_signals.push(signal.SIGINT) if count == 1 else None)
 
         probe.supervisor._supervise(received_signals)
 

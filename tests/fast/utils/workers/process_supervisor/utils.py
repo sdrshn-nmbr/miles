@@ -11,7 +11,7 @@ from pathlib import Path
 
 import miles.utils.workers.process_supervisor.cli as cli_module
 from miles.utils.workers.process_supervisor.supervised_process import SupervisedProcess
-from miles.utils.workers.process_supervisor.supervisor import ProcessSupervisor, _Shutdown
+from miles.utils.workers.process_supervisor.supervisor import ProcessSupervisor, _Shutdown, _SignalSink
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
 CHILD_SCRIPT = Path(__file__).resolve().with_name("process_supervisor_child.py")
@@ -108,6 +108,20 @@ def kill_process(pid: int) -> None:
 
 def _fake_process(pid: int, *, index: int = 0) -> SupervisedProcess:
     return SupervisedProcess(index=index, popen=_FakePopen(pid=pid))
+
+
+def _signal_sink(*received_signals: signal.Signals) -> _SignalSink:
+    sink = _SignalSink()
+    for received_signal in received_signals:
+        sink.push(received_signal)
+    return sink
+
+
+def _drain(sink: _SignalSink) -> list[signal.Signals]:
+    received: list[signal.Signals] = []
+    while (received_signal := sink.pop()) is not None:
+        received.append(received_signal)
+    return received
 
 
 def _supervisor_with_group(monkeypatch) -> _SupervisorProbe:

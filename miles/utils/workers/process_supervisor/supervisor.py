@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import contextlib
 import logging
 import os
 import signal
 import time
-from collections.abc import Iterator
 from types import FrameType
 
 from miles.utils.workers.process_supervisor.supervised_process import (
@@ -40,12 +38,12 @@ class ProcessSupervisor:
         self._shutdown: _Shutdown | None = None
 
     def run(self) -> int:
-        with _record_signals(_FORWARDED_SIGNALS) as received_signals:
-            try:
-                self._spawn_all()
-                self._supervise(received_signals)
-            finally:
-                signal_all_groups(self._processes, signal.SIGKILL)
+        received_signals = _SignalSink.create(_FORWARDED_SIGNALS)
+        try:
+            self._spawn_all()
+            self._supervise(received_signals)
+        finally:
+            signal_all_groups(self._processes, signal.SIGKILL)
 
         return 0 if self._shutdown is None else self._shutdown.exit_code
 
@@ -58,7 +56,7 @@ class ProcessSupervisor:
 
             self._processes.append(process)
 
-    def _supervise(self, received_signals: list[int]) -> None:
+    def _supervise(self, received_signals: _SignalSink) -> None:
         while True:
             self._reap_exited_processes()
             self._handle_signals(received_signals)
@@ -68,9 +66,8 @@ class ProcessSupervisor:
                 return
             time.sleep(_POLL_INTERVAL_SECONDS)
 
-    def _handle_signals(self, received_signals: list[int]) -> None:
-        while received_signals:
-            received = signal.Signals(received_signals.pop(0))
+    def _handle_signals(self, received_signals: _SignalSink) -> None:
+        while (received := received_signals.pop()) is not None:
             logger.info("Received %s, forwarding it to every subprocess", received.name)
             self._shut_down_on_signal(received)
 
@@ -117,7 +114,9 @@ class ProcessSupervisor:
 
     def _start_shutdown(self, *, exit_code: int) -> None:
         if self._shutdown is None:
-            self._shutdown = _Shutdown(exit_code=exit_code, grace_period_seconds=self._termination_grace_period_seconds)
+            self._shutdown = _Shutdown(
+                exit_code=exit_code, grace_period_seconds=self._termination_grace_period_seconds
+            )
 
 
 class _Shutdown:
@@ -131,6 +130,27 @@ class _Shutdown:
 
     def still_waits_for_descendants(self) -> bool:
         return not self.sigkill_sent
+
+
+class _SignalSink:
+    @classmethod
+    def create(cls, signums: tuple[signal.Signals, ...]) -> _SignalSink:
+        sink = cls()
+        for signum in signums:
+            signal.signal(signum, sink._record)
+        return sink
+
+    def __init__(self) -> None:
+        self._received: list[signal.Signals] = []
+
+    def pop(self) -> signal.Signals | None:
+        return self._received.pop(0) if self._received else None
+
+    def push(self, received_signal: signal.Signals) -> None:
+        self._received.append(received_signal)
+
+    def _record(self, signum: int, frame: FrameType | None) -> None:
+        self.push(signal.Signals(signum))
 
 
 def _spawn_one(*, command: list[str], index: int) -> SupervisedProcess | None:
@@ -155,21 +175,6 @@ def _reap_everything_exited() -> list[tuple[int, int]]:
             return reaped
 
         reaped.append((pid, _exit_code_from_wait_status(wait_status)))
-
-
-@contextlib.contextmanager
-def _record_signals(signums: tuple[signal.Signals, ...]) -> Iterator[list[int]]:
-    received: list[int] = []
-
-    def note(signum: int, frame: FrameType | None) -> None:
-        received.append(signum)
-
-    previous_handlers = {signum: signal.signal(signum, note) for signum in signums}
-    try:
-        yield received
-    finally:
-        for signum, previous_handler in previous_handlers.items():
-            signal.signal(signum, previous_handler)
 
 
 def _exit_code_from_wait_status(wait_status: int) -> int:
