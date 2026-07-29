@@ -8,7 +8,7 @@ import time
 from collections.abc import Iterable
 
 from torch.distributed.elastic.multiprocessing import DefaultLogsSpecs, start_processes
-from torch.distributed.elastic.multiprocessing.api import PContext, SignalException
+from torch.distributed.elastic.multiprocessing.api import SignalException, SubprocessContext
 
 import miles.utils.workers.process_supervisor.subprocess_entrypoint as subprocess_entrypoint
 
@@ -40,13 +40,16 @@ class ProcessSupervisor:
         except OSError:
             logger.exception("Cannot spawn the supervised subprocesses")
             return _SPAWN_FAILURE_EXIT_CODE
+        except SignalException as received:
+            logger.info("Received %s while spawning, the subprocesses are already gone", received.sigval.name)
+            return 128 + received.sigval
 
         try:
             return self._supervise(context)
         except SignalException as received:
             return self._shut_down_on_signal(context, received_signal=received.sigval)
 
-    def _spawn_all(self) -> PContext:
+    def _spawn_all(self) -> SubprocessContext:
         indices = range(self._num_subprocesses)
         context = start_processes(
             name=_SUPERVISED_SUBPROCESS_NAME,
@@ -62,7 +65,7 @@ class ProcessSupervisor:
     def _subprocess_args(self) -> tuple[str, ...]:
         return ("-m", subprocess_entrypoint.__name__, str(os.getpid()), *self._command)
 
-    def _supervise(self, context: PContext) -> int:
+    def _supervise(self, context: SubprocessContext) -> int:
         while True:
             exit_codes = exit_codes_of_finished_subprocesses(context)
             if exit_codes:
@@ -70,7 +73,7 @@ class ProcessSupervisor:
 
             time.sleep(_POLL_INTERVAL_SECONDS)
 
-    def _shut_down_on_exit(self, context: PContext, *, exit_codes: dict[int, int]) -> int:
+    def _shut_down_on_exit(self, context: SubprocessContext, *, exit_codes: dict[int, int]) -> int:
         pids = context.pids()
         for index, exit_code in exit_codes.items():
             logger.warning("Subprocess index=%s pid=%s exited with %s", index, pids[index], exit_code)
@@ -78,19 +81,19 @@ class ProcessSupervisor:
         self._close(context, death_signal=signal.SIGTERM)
         return first_failing_exit_code(list(exit_codes.values()))
 
-    def _shut_down_on_signal(self, context: PContext, *, received_signal: signal.Signals) -> int:
+    def _shut_down_on_signal(self, context: SubprocessContext, *, received_signal: signal.Signals) -> int:
         logger.info("Received %s, forwarding it to every subprocess", received_signal.name)
 
         self._close(context, death_signal=received_signal)
         return 128 + received_signal
 
-    def _close(self, context: PContext, *, death_signal: signal.Signals) -> None:
+    def _close(self, context: SubprocessContext, *, death_signal: signal.Signals) -> None:
         signal_process_groups(abandoned_process_group_ids(context), death_signal)
         context.close(death_sig=death_signal, timeout=self._termination_grace_period_seconds)
         signal_process_groups(context.pids().values(), signal.SIGKILL)
 
 
-def exit_codes_of_finished_subprocesses(context: PContext) -> dict[int, int]:
+def exit_codes_of_finished_subprocesses(context: SubprocessContext) -> dict[int, int]:
     finished: dict[int, int] = {}
     for index, handler in context.subprocess_handlers.items():
         wait_result = handler.proc.poll()
@@ -100,7 +103,7 @@ def exit_codes_of_finished_subprocesses(context: PContext) -> dict[int, int]:
     return finished
 
 
-def abandoned_process_group_ids(context: PContext) -> list[int]:
+def abandoned_process_group_ids(context: SubprocessContext) -> list[int]:
     finished = exit_codes_of_finished_subprocesses(context)
     return [pid for index, pid in context.pids().items() if index in finished]
 

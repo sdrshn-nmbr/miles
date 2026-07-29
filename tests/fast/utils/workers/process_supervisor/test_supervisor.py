@@ -156,6 +156,16 @@ class TestSignalForwarding:
 
         assert context.closed == [(signal.SIGINT, GRACE_PERIOD_SECONDS)]
 
+    def test_a_signal_arriving_while_spawning_is_still_the_exit_code(self, monkeypatch):
+        """torchelastic installs its handlers before it spawns, so a SIGTERM can land that early."""
+
+        def start_processes(**kwargs) -> None:
+            raise SignalException("got SIGTERM", sigval=signal.SIGTERM)
+
+        monkeypatch.setattr(supervisor_module, "start_processes", start_processes)
+
+        assert _supervisor().run() == 128 + signal.SIGTERM
+
     def test_the_forwarding_is_announced_in_the_log(self, monkeypatch, caplog):
         """An operator reconstructs why a pod died from this line."""
         _killpg_spy(monkeypatch)
