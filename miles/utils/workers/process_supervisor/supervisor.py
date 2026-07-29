@@ -17,8 +17,10 @@ logger = logging.getLogger(__name__)
 SUBPROCESS_INDEX_ENV_VAR = "MILES_SUPERVISOR_SUBPROCESS_INDEX"
 
 _DEFAULT_TERMINATION_GRACE_PERIOD_SECONDS = 30.0
-_POLL_INTERVAL_SECONDS = 0.5
+_FORWARDED_SIGNALS = (signal.SIGTERM, signal.SIGINT)
 _INHERITED_STREAM = ""
+_POLL_INTERVAL_SECONDS = 0.5
+_SIGNALS_TO_HANDLE_ENV_VAR = "TORCHELASTIC_SIGNALS_TO_HANDLE"
 _SPAWN_FAILURE_EXIT_CODE = 1
 _SUPERVISED_SUBPROCESS_NAME = "miles_supervised_subprocess"
 
@@ -48,9 +50,12 @@ class ProcessSupervisor:
         try:
             return self._supervise(context)
         except SignalException as received:
-            return self._shut_down_on_signal(context, received_signal=received.sigval)
+            logger.info("Received %s, forwarding it to every subprocess", received.sigval.name)
+            return self._shut_down(context, death_signal=received.sigval, exit_code=128 + received.sigval)
 
     def _spawn_all(self) -> SubprocessContext:
+        os.environ[_SIGNALS_TO_HANDLE_ENV_VAR] = ",".join(forwarded.name for forwarded in _FORWARDED_SIGNALS)
+
         indices = range(self._num_subprocesses)
         context = start_processes(
             name=_SUPERVISED_SUBPROCESS_NAME,
@@ -70,28 +75,34 @@ class ProcessSupervisor:
         while True:
             exit_codes = _exit_codes_of_finished_subprocesses(context)
             if exit_codes:
-                return self._shut_down_on_exit(context, exit_codes=exit_codes)
+                pids = context.pids()
+                for index, exit_code in exit_codes.items():
+                    logger.warning("Subprocess index=%s pid=%s exited with %s", index, pids[index], exit_code)
+
+                first_failing = _first_failing_exit_code(list(exit_codes.values()))
+                return self._shut_down(context, death_signal=signal.SIGTERM, exit_code=first_failing)
 
             time.sleep(_POLL_INTERVAL_SECONDS)
 
-    def _shut_down_on_exit(self, context: SubprocessContext, *, exit_codes: dict[int, int]) -> int:
-        pids = context.pids()
-        for index, exit_code in exit_codes.items():
-            logger.warning("Subprocess index=%s pid=%s exited with %s", index, pids[index], exit_code)
+    def _shut_down(self, context: SubprocessContext, *, death_signal: signal.Signals, exit_code: int) -> int:
+        process_group_ids = list(context.pids().values())
+        kill_deadline = time.monotonic() + self._termination_grace_period_seconds
 
-        self._close(context, death_signal=signal.SIGTERM)
-        return _first_failing_exit_code(list(exit_codes.values()))
+        while True:
+            try:
+                _signal_process_groups(process_group_ids, death_signal)
+                _wait_for_process_groups_to_exit(process_group_ids, kill_deadline=kill_deadline)
+                break
+            except SignalException as received:
+                logger.info("Received %s while shutting down, forwarding it too", received.sigval.name)
+                death_signal = received.sigval
 
-    def _shut_down_on_signal(self, context: SubprocessContext, *, received_signal: signal.Signals) -> int:
-        logger.info("Received %s, forwarding it to every subprocess", received_signal.name)
+        still_alive = _live_process_group_ids(process_group_ids)
+        if still_alive:
+            logger.warning("Grace period expired with %s process groups alive, sending SIGKILL", len(still_alive))
+            _signal_process_groups(still_alive, signal.SIGKILL)
 
-        self._close(context, death_signal=received_signal)
-        return 128 + received_signal
-
-    def _close(self, context: SubprocessContext, *, death_signal: signal.Signals) -> None:
-        _signal_process_groups(_abandoned_process_group_ids(context), death_signal)
-        context.close(death_sig=death_signal, timeout=self._termination_grace_period_seconds)
-        _signal_process_groups(context.pids().values(), signal.SIGKILL)
+        return exit_code
 
 
 class _InheritedLogsSpecs(LogsSpecs):
@@ -118,8 +129,26 @@ def _exit_codes_of_finished_subprocesses(context: SubprocessContext) -> dict[int
     return finished
 
 
-def _abandoned_process_group_ids(context: SubprocessContext) -> list[int]:
-    return [handler.proc.pid for handler in context.subprocess_handlers.values() if handler.proc.poll() is not None]
+def _wait_for_process_groups_to_exit(process_group_ids: Iterable[int], *, kill_deadline: float) -> None:
+    while time.monotonic() < kill_deadline:
+        if not _live_process_group_ids(process_group_ids):
+            return
+
+        time.sleep(_POLL_INTERVAL_SECONDS)
+
+
+def _live_process_group_ids(process_group_ids: Iterable[int]) -> list[int]:
+    return [process_group_id for process_group_id in process_group_ids if _process_group_exists(process_group_id)]
+
+
+def _process_group_exists(process_group_id: int) -> bool:
+    try:
+        os.killpg(process_group_id, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def _signal_process_groups(process_group_ids: Iterable[int], sent_signal: signal.Signals) -> None:

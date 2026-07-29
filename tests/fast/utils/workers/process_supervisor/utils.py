@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import itertools
 import json
 import os
 import signal
@@ -10,6 +11,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from torch.distributed.elastic.multiprocessing.api import SignalException
 
 import miles.utils.workers.process_supervisor.cli as cli_module
 
@@ -125,6 +128,22 @@ def _killpg_spy(monkeypatch, *, missing_group_ids: set[int] | None = None) -> li
     return sent
 
 
+def _advancing_clock(monkeypatch, *, step_seconds: float = 10.0) -> None:
+    ticks = itertools.count()
+    monkeypatch.setattr(time, "monotonic", lambda: next(ticks) * step_seconds)
+
+
+def _signal_during_sleep(monkeypatch, received_signal: signal.Signals) -> None:
+    slept: list[float] = []
+
+    def sleep(duration: float) -> None:
+        slept.append(duration)
+        if len(slept) == 1:
+            raise SignalException(f"got {received_signal}", sigval=received_signal)
+
+    monkeypatch.setattr(time, "sleep", sleep)
+
+
 def _sleep_spy(monkeypatch) -> list[float]:
     durations: list[float] = []
     monkeypatch.setattr(time, "sleep", lambda duration: durations.append(duration))
@@ -193,13 +212,6 @@ class _FakeSubprocessHandler:
 @dataclass
 class _FakeContext:
     subprocess_handlers: dict[int, _FakeSubprocessHandler]
-    closed: list[tuple[signal.Signals, float]] = field(default_factory=list)
-    on_close: Callable[[], None] | None = None
 
     def pids(self) -> dict[int, int]:
         return {index: handler.proc.pid for index, handler in self.subprocess_handlers.items()}
-
-    def close(self, death_sig: signal.Signals, timeout: float) -> None:
-        self.closed.append((death_sig, timeout))
-        if self.on_close is not None:
-            self.on_close()

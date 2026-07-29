@@ -104,6 +104,33 @@ class TestSubprocessExit:
         wait_until(lambda: not is_alive(grandchild_pid), message="the stubborn grandchild to be killed")
 
 
+class TestAbandonedDescendants:
+    def test_a_grandchild_of_the_only_subprocess_still_gets_the_whole_grace_period(self, launch_supervisor):
+        """With no other subprocess left to wait for, nothing but our own deadline holds the SIGKILL back."""
+        grace_period_seconds = 2.0
+        run = launch_supervisor(
+            num_subprocesses=1,
+            termination_grace_period_seconds=grace_period_seconds,
+            child_args=[
+                "--mode",
+                "exit",
+                "--spawn-grandchild",
+                "--stubborn-grandchild",
+                "--exit-code",
+                "3",
+                "--wait-for-reports",
+                "1",
+            ],
+        )
+        reports = run.wait_for_children(1)
+        grandchild_pid = reports["0"]["grandchild_pid"]
+
+        assert run.wait_for_exit() == 3
+        elapsed = time.monotonic() - float((run.report_dir / "exited-at-0").read_text())
+        assert grace_period_seconds <= elapsed <= grace_period_seconds + GRACE_PERIOD_UPPER_BOUND_SLACK_SECONDS
+        wait_until(lambda: not is_alive(grandchild_pid), message="the stubborn grandchild to be killed")
+
+
 class TestSignalHandling:
     def test_sigterm_is_forwarded_to_every_subprocess(self, launch_supervisor):
         """SIGTERM sent to the supervisor reaches every subprocess rather than stopping at it."""

@@ -7,9 +7,11 @@ import sys
 
 from tests.fast.utils.workers.process_supervisor.utils import (
     CHILD_PID,
+    _advancing_clock,
     _fake_context,
     _killpg_spy,
     _raise_os_error,
+    _signal_during_sleep,
     _sleep_spy,
 )
 from torch.distributed.elastic.multiprocessing.api import SignalException
@@ -18,11 +20,13 @@ import miles.utils.workers.process_supervisor.subprocess_entrypoint as subproces
 import miles.utils.workers.process_supervisor.supervisor as supervisor_module
 from miles.utils.workers.process_supervisor.supervisor import (
     _POLL_INTERVAL_SECONDS,
+    _SIGNALS_TO_HANDLE_ENV_VAR,
     SUBPROCESS_INDEX_ENV_VAR,
     ProcessSupervisor,
 )
 
-GRACE_PERIOD_SECONDS = 1.5
+OTHER_CHILD_PID = CHILD_PID + 1
+PROBE_SIGNAL = 0
 
 
 class TestSpawning:
@@ -60,19 +64,24 @@ class TestSpawning:
         assert destinations.tee_stdouts == {}
         assert destinations.tee_stderrs == {}
 
+    def test_the_signals_torchelastic_handles_are_pinned(self, monkeypatch):
+        """An inherited value for this variable would silently disable the whole shutdown path."""
+        _record_start_processes(monkeypatch)
+        monkeypatch.setenv(_SIGNALS_TO_HANDLE_ENV_VAR, "SIGHUP")
+
+        _supervisor()._spawn_all()
+
+        assert os.environ[_SIGNALS_TO_HANDLE_ENV_VAR] == "SIGTERM,SIGINT"
+
     def test_each_spawned_subprocess_is_logged_under_its_own_index(self, monkeypatch, caplog):
         """An operator maps a rank to a pid using this line and nothing else."""
-        monkeypatch.setattr(
-            supervisor_module,
-            "start_processes",
-            lambda **kwargs: _fake_context(poll_results={0: [None], 1: [None]}),
-        )
+        _record_start_processes(monkeypatch)
 
         with caplog.at_level(logging.INFO, logger=supervisor_module.__name__):
             _supervisor(num_subprocesses=2)._spawn_all()
 
         assert f"Spawned subprocess index=0 pid={CHILD_PID}" in caplog.text
-        assert f"Spawned subprocess index=1 pid={CHILD_PID + 1}" in caplog.text
+        assert f"Spawned subprocess index=1 pid={OTHER_CHILD_PID}" in caplog.text
 
     def test_a_command_that_cannot_be_spawned_at_all_exits_nonzero(self, monkeypatch, caplog):
         """A pod whose entrypoint cannot start must fail rather than hang."""
@@ -88,31 +97,31 @@ class TestSpawning:
 class TestSubprocessExit:
     def test_the_first_failing_exit_code_of_the_batch_is_returned(self, monkeypatch):
         """One failing rank decides the container's exit code even beside a rank that succeeded."""
-        _killpg_spy(monkeypatch)
+        _killpg_spy(monkeypatch, missing_group_ids={CHILD_PID, OTHER_CHILD_PID})
         context = _fake_context(poll_results={0: [0], 1: [7]})
 
         assert _supervisor(num_subprocesses=2)._supervise(context) == 7
 
     def test_a_subprocess_that_exits_zero_takes_the_others_down(self, monkeypatch):
         """A rank leaving cleanly still makes the rest useless, so they are terminated too."""
-        _killpg_spy(monkeypatch)
+        sent = _killpg_spy(monkeypatch, missing_group_ids={CHILD_PID, OTHER_CHILD_PID})
         context = _fake_context(poll_results={0: [0], 1: [None]})
 
         exit_code = _supervisor(num_subprocesses=2)._supervise(context)
 
         assert exit_code == 0
-        assert context.closed == [(signal.SIGTERM, GRACE_PERIOD_SECONDS)]
+        assert (OTHER_CHILD_PID, signal.SIGTERM) in sent
 
     def test_a_subprocess_killed_by_a_signal_is_reported_as_128_plus_the_signal(self, monkeypatch):
         """Popen reports a signalled death as a negative number, which no shell would understand."""
-        _killpg_spy(monkeypatch)
+        _killpg_spy(monkeypatch, missing_group_ids={CHILD_PID})
         context = _fake_context(poll_results={0: [-int(signal.SIGKILL)]})
 
         assert _supervisor()._supervise(context) == 128 + signal.SIGKILL
 
     def test_the_exit_is_logged_with_the_index_and_pid_that_died(self, monkeypatch, caplog):
         """An operator reads this line to find out which rank went down first."""
-        _killpg_spy(monkeypatch)
+        _killpg_spy(monkeypatch, missing_group_ids={CHILD_PID})
         context = _fake_context(poll_results={0: [7]})
 
         with caplog.at_level(logging.WARNING, logger=supervisor_module.__name__):
@@ -122,7 +131,7 @@ class TestSubprocessExit:
 
     def test_the_loop_sleeps_between_polls_rather_than_spinning(self, monkeypatch):
         """Polling with no sleep would burn a whole core for the lifetime of the pod."""
-        _killpg_spy(monkeypatch)
+        _killpg_spy(monkeypatch, missing_group_ids={CHILD_PID})
         durations = _sleep_spy(monkeypatch)
         context = _fake_context(poll_results={0: [None, None, 0]})
 
@@ -132,7 +141,7 @@ class TestSubprocessExit:
 
     def test_a_subprocess_still_running_does_not_end_the_loop(self, monkeypatch):
         """Nothing has happened yet while every rank is alive, so the supervisor keeps waiting."""
-        _killpg_spy(monkeypatch)
+        _killpg_spy(monkeypatch, missing_group_ids={CHILD_PID, OTHER_CHILD_PID})
         _sleep_spy(monkeypatch)
         context = _fake_context(poll_results={0: [None, 0], 1: [None, None, 3]})
 
@@ -142,7 +151,7 @@ class TestSubprocessExit:
 class TestSignalForwarding:
     def test_a_forwarded_signal_decides_the_exit_code(self, monkeypatch):
         """A pod terminated by the kubelet exits the way a shell would report the signal."""
-        _killpg_spy(monkeypatch)
+        _killpg_spy(monkeypatch, missing_group_ids={CHILD_PID})
         _raise_signal_exception(monkeypatch, signal.SIGTERM)
         context = _fake_context(poll_results={0: [None]})
 
@@ -150,13 +159,14 @@ class TestSignalForwarding:
 
     def test_the_received_signal_is_the_one_forwarded(self, monkeypatch):
         """Forwarding SIGTERM for a SIGINT would deny the subprocesses their own Ctrl-C handling."""
-        _killpg_spy(monkeypatch)
+        sent = _killpg_spy(monkeypatch, missing_group_ids={CHILD_PID})
         _raise_signal_exception(monkeypatch, signal.SIGINT)
         context = _fake_context(poll_results={0: [None]})
 
         _run(monkeypatch, context=context)
 
-        assert context.closed == [(signal.SIGINT, GRACE_PERIOD_SECONDS)]
+        assert (CHILD_PID, signal.SIGINT) in sent
+        assert (CHILD_PID, signal.SIGTERM) not in sent
 
     def test_a_signal_arriving_while_spawning_is_still_the_exit_code(self, monkeypatch):
         """torchelastic installs its handlers before it spawns, so a SIGTERM can land that early."""
@@ -170,7 +180,7 @@ class TestSignalForwarding:
 
     def test_the_forwarding_is_announced_in_the_log(self, monkeypatch, caplog):
         """An operator reconstructs why a pod died from this line."""
-        _killpg_spy(monkeypatch)
+        _killpg_spy(monkeypatch, missing_group_ids={CHILD_PID})
         _raise_signal_exception(monkeypatch, signal.SIGTERM)
         context = _fake_context(poll_results={0: [None]})
 
@@ -180,52 +190,94 @@ class TestSignalForwarding:
         assert "Received SIGTERM, forwarding it to every subprocess" in caplog.text
 
 
-class TestProcessGroupSweep:
+class TestShutdown:
     def test_the_group_of_an_already_exited_subprocess_is_signalled_too(self, monkeypatch):
-        """torchelastic skips those groups, so descendants left behind would never be told to stop."""
-        sent = _killpg_spy(monkeypatch)
+        """Nothing else signals that group, so the descendants it left behind would never be told to stop."""
+        sent = _killpg_spy(monkeypatch, missing_group_ids={OTHER_CHILD_PID})
+        _sleep_spy(monkeypatch)
+        _advancing_clock(monkeypatch)
         context = _fake_context(poll_results={0: [0], 1: [None]})
 
         _supervisor(num_subprocesses=2)._supervise(context)
 
         assert (CHILD_PID, signal.SIGTERM) in sent
-        assert (CHILD_PID + 1, signal.SIGTERM) not in sent
 
-    def test_every_group_gets_a_final_sigkill_once_the_grace_period_is_over(self, monkeypatch):
+    def test_a_group_still_alive_when_the_grace_period_expires_is_killed(self, monkeypatch):
         """A descendant that outlived the grace period is the last thing holding GPU memory."""
         sent = _killpg_spy(monkeypatch)
+        _sleep_spy(monkeypatch)
+        _advancing_clock(monkeypatch)
         context = _fake_context(poll_results={0: [0], 1: [None]})
 
         _supervisor(num_subprocesses=2)._supervise(context)
 
-        assert sent[-2:] == [(CHILD_PID, signal.SIGKILL), (CHILD_PID + 1, signal.SIGKILL)]
+        assert sent[-2:] == [(CHILD_PID, signal.SIGKILL), (OTHER_CHILD_PID, signal.SIGKILL)]
 
-    def test_the_final_sigkill_comes_after_the_grace_period_not_before(self, monkeypatch):
-        """Killing before torchelastic has waited would deny every subprocess its grace period."""
-        order: list[str] = []
-        monkeypatch.setattr(os, "killpg", lambda pid, sent_signal: order.append(f"kill:{sent_signal}"))
+    def test_a_group_that_exits_within_the_grace_period_is_never_killed(self, monkeypatch):
+        """SIGKILLing a pid nobody owns any more would hit whatever process recycled that number."""
+        sent = _killpg_spy(monkeypatch, missing_group_ids={CHILD_PID})
+        _sleep_spy(monkeypatch)
+        _advancing_clock(monkeypatch)
         context = _fake_context(poll_results={0: [0]})
-        context.on_close = lambda: order.append("close")
 
         _supervisor()._supervise(context)
 
-        assert order == [f"kill:{int(signal.SIGTERM)}", "close", f"kill:{int(signal.SIGKILL)}"]
+        assert (CHILD_PID, signal.SIGKILL) not in sent
 
-    def test_a_group_that_is_already_gone_does_not_stop_the_sweep(self, monkeypatch):
-        """The leader of a group usually dies before the sweep, which is not an error."""
-        sent = _killpg_spy(monkeypatch, missing_group_ids={CHILD_PID})
-        context = _fake_context(poll_results={0: [0], 1: [None]})
+    def test_the_kill_waits_for_the_grace_period_instead_of_following_the_signal(self, monkeypatch):
+        """torchelastic returns as soon as its own children are gone, which is not what was promised."""
+        sent = _killpg_spy(monkeypatch)
+        _sleep_spy(monkeypatch)
+        _advancing_clock(monkeypatch, step_seconds=0.4)
+        context = _fake_context(poll_results={0: [0]})
 
-        _supervisor(num_subprocesses=2)._supervise(context)
+        _supervisor(termination_grace_period_seconds=2.0)._supervise(context)
 
-        assert (CHILD_PID + 1, signal.SIGKILL) in sent
+        before_the_kill = sent[: sent.index((CHILD_PID, signal.SIGKILL))]
+        assert len([call for call in before_the_kill if call[1] == PROBE_SIGNAL]) >= 2
+
+    def test_an_exit_triggered_shutdown_keeps_its_exit_code_when_a_signal_arrives(self, monkeypatch):
+        """The first cause of the shutdown is what the container reports, not whatever interrupted it."""
+        _killpg_spy(monkeypatch)
+        _signal_during_sleep(monkeypatch, signal.SIGINT)
+        _advancing_clock(monkeypatch)
+        context = _fake_context(poll_results={0: [7]})
+
+        assert _supervisor()._supervise(context) == 7
+
+    def test_a_signal_arriving_during_the_shutdown_is_forwarded_too(self, monkeypatch):
+        """A second Ctrl-C has to reach the subprocesses rather than kill the supervisor itself."""
+        sent = _killpg_spy(monkeypatch)
+        _signal_during_sleep(monkeypatch, signal.SIGINT)
+        _advancing_clock(monkeypatch)
+        context = _fake_context(poll_results={0: [7]})
+
+        _supervisor()._supervise(context)
+
+        assert (CHILD_PID, signal.SIGINT) in sent
+
+    def test_a_signal_arriving_during_the_shutdown_does_not_skip_the_kill(self, monkeypatch):
+        """An exception escaping here would leave every descendant running with nobody watching."""
+        sent = _killpg_spy(monkeypatch)
+        _signal_during_sleep(monkeypatch, signal.SIGINT)
+        _advancing_clock(monkeypatch)
+        context = _fake_context(poll_results={0: [7]})
+
+        _supervisor()._supervise(context)
+
+        assert sent[-1] == (CHILD_PID, signal.SIGKILL)
 
 
-def _supervisor(*, command: list[str] | None = None, num_subprocesses: int = 1) -> ProcessSupervisor:
+def _supervisor(
+    *,
+    command: list[str] | None = None,
+    num_subprocesses: int = 1,
+    termination_grace_period_seconds: float = 1.0,
+) -> ProcessSupervisor:
     return ProcessSupervisor(
         command=command or ["true"],
         num_subprocesses=num_subprocesses,
-        termination_grace_period_seconds=GRACE_PERIOD_SECONDS,
+        termination_grace_period_seconds=termination_grace_period_seconds,
     )
 
 
