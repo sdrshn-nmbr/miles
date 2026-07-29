@@ -17,8 +17,11 @@ from typing import Any
 
 import pytest
 
-import miles.utils.workers.process_supervisor as process_supervisor_module
-from miles.utils.workers.process_supervisor import (
+import miles.utils.workers.process_supervisor.cli as cli_module
+import miles.utils.workers.process_supervisor.supervisor as supervisor_module
+from miles.utils.workers.process_supervisor.cli import main
+from miles.utils.workers.process_supervisor.signal_channel import _signal_channel
+from miles.utils.workers.process_supervisor.supervisor import (
     _DEFAULT_TERMINATION_GRACE_PERIOD_SECONDS,
     _WAKEUP_SAFETY_INTERVAL_SECONDS,
     SUBPROCESS_INDEX_ENV_VAR,
@@ -28,8 +31,6 @@ from miles.utils.workers.process_supervisor import (
     _first_failing_exit_code,
     _process_group_exists,
     _Shutdown,
-    _signal_channel,
-    main,
 )
 from tests.fast.utils.workers.process_supervisor_child import ENV_MARKER_VAR, STDERR_MARKER, STDOUT_MARKER
 
@@ -351,7 +352,7 @@ class TestSubprocessLaunching:
         supervisor = ProcessSupervisor(command=["true"], num_subprocesses=3)
         monkeypatch.setattr(subprocess, "Popen", _spawn_distinct_fakes())
 
-        with caplog.at_level(logging.INFO, logger=process_supervisor_module.__name__):
+        with caplog.at_level(logging.INFO, logger=supervisor_module.__name__):
             supervisor._spawn_all()
 
         assert [child.index for child in supervisor._live_children.values()] == [0, 1, 2]
@@ -367,7 +368,7 @@ class TestSubprocessLaunching:
         probe.supervisor._live_children = {CHILD_PID: _Child(index=2, process=_FakePopen(pid=CHILD_PID))}
         monkeypatch.setattr(os, "waitpid", _WaitpidSpy([(CHILD_PID, 7 << 8)]))
 
-        with caplog.at_level(logging.WARNING, logger=process_supervisor_module.__name__):
+        with caplog.at_level(logging.WARNING, logger=supervisor_module.__name__):
             probe.supervisor._reap_exited_processes()
 
         assert f"index=2 pid={CHILD_PID} exited with 7" in caplog.text
@@ -388,7 +389,7 @@ class TestSubprocessLaunching:
         probe = _supervisor_with_group(monkeypatch)
         monkeypatch.setattr(subprocess, "Popen", _raise_os_error)
 
-        with caplog.at_level(logging.ERROR, logger=process_supervisor_module.__name__):
+        with caplog.at_level(logging.ERROR, logger=supervisor_module.__name__):
             probe.supervisor._spawn_all()
 
         assert "Cannot spawn subprocess index=0" in caplog.text
@@ -400,7 +401,7 @@ class TestSubprocessLaunching:
         probe.supervisor._live_children = {CHILD_PID: _Child(index=0, process=_FakePopen(pid=CHILD_PID))}
         probe.supervisor._shutdown = _Shutdown(exit_code=0, kill_deadline=time.monotonic() - 1.0)
 
-        with caplog.at_level(logging.INFO, logger=process_supervisor_module.__name__):
+        with caplog.at_level(logging.INFO, logger=supervisor_module.__name__):
             probe.supervisor._handle_signals([signal.SIGTERM])
             probe.supervisor._escalate_if_grace_period_expired()
 
@@ -871,7 +872,7 @@ class TestOrphanReaping:
         spy = _WaitpidSpy([(ORPHAN_PID, 0), (0, 0)])
         monkeypatch.setattr(os, "waitpid", spy)
 
-        with caplog.at_level(logging.INFO, logger=process_supervisor_module.__name__):
+        with caplog.at_level(logging.INFO, logger=supervisor_module.__name__):
             supervisor._reap_exited_processes()
 
         assert supervisor._shutdown is None
@@ -1561,7 +1562,7 @@ def _record_supervisor(monkeypatch) -> list[dict]:
         def run(self) -> int:
             return RECORDED_SUPERVISOR_EXIT_CODE
 
-    monkeypatch.setattr(process_supervisor_module, "ProcessSupervisor", _RecordingSupervisor)
+    monkeypatch.setattr(cli_module, "ProcessSupervisor", _RecordingSupervisor)
     return created
 
 

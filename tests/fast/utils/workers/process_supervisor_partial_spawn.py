@@ -5,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-from miles.utils.workers.process_supervisor import ProcessSupervisor
+from miles.utils.workers.process_supervisor.supervisor import ProcessSupervisor
 
 GRACE_PERIOD_SECONDS = 5.0
 _LIVE_CHILD_SOURCE = "import time\nwhile True: time.sleep(3600)"

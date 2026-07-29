@@ -1,3 +1,14 @@
+from __future__ import annotations
+
+import contextlib
+import os
+import select
+import signal
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from types import FrameType
+from typing import Any
+
 _WAKEUP_READ_SIZE = 4096
 
 
