@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import signal
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -249,6 +251,24 @@ def _spawn_distinct_fakes() -> Callable[..., subprocess.Popen]:
         return _FakePopen(pid=PROCESS_GROUP_ID + spawned)
 
     return popen
+
+
+class _FakeLibc:
+    def __init__(self, result: int) -> None:
+        self._result = result
+        self.calls: list[tuple[int, ...]] = []
+
+    def prctl(self, *args: int) -> int:
+        self.calls.append(args)
+        return self._result
+
+
+def _fake_libc(monkeypatch, *, result: int = 0, errno_value: int = 0) -> _FakeLibc:
+    libc = _FakeLibc(result)
+    monkeypatch.setattr(ctypes, "CDLL", lambda name, use_errno: libc)
+    monkeypatch.setattr(ctypes, "get_errno", lambda: errno_value)
+    monkeypatch.setattr(sys, "platform", "linux")
+    return libc
 
 
 class _WaitpidSpy:

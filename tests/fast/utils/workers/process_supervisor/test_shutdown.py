@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import os
 import signal
+import sys
 import time
 
+import pytest
 from tests.fast.utils.workers.process_supervisor.utils import (
     CHILD_PID,
     GRACE_PERIOD_SECONDS,
     GRACE_PERIOD_UPPER_BOUND_SLACK_SECONDS,
     PROCESS_GROUP_ID,
+    SUPERVISOR_EXIT_TIMEOUT_SECONDS,
     _deliver,
     _fake_process,
     _modes,
@@ -241,3 +244,36 @@ class TestSignalHandling:
 
         assert probe.sent == [(CHILD_PID, signal.SIGTERM), (CHILD_PID, signal.SIGINT)]
         assert probe.supervisor._shutdown.exit_code == 128 + signal.SIGTERM
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="PR_SET_PDEATHSIG only exists on Linux")
+class TestSupervisorKilled:
+    def test_a_sigkilled_supervisor_takes_every_subprocess_down_with_it(self, launch_supervisor):
+        """A SIGKILL leaves no chance to clean up, so the kernel has to kill the ranks for us."""
+        run = launch_supervisor(num_subprocesses=2, child_args=["--mode", "sleep"])
+        reports = run.wait_for_children(2)
+
+        run.process.kill()
+        run.process.wait(timeout=SUPERVISOR_EXIT_TIMEOUT_SECONDS)
+
+        for index, report in reports.items():
+            wait_until(
+                lambda pid=report["pid"]: not is_alive(pid),
+                message=f"subprocess {index} to die with the supervisor",
+            )
+
+    def test_a_sigkilled_supervisor_does_not_wait_for_the_grace_period(self, launch_supervisor):
+        """The kernel kills the ranks at once; nothing is left running to honour a grace period."""
+        run = launch_supervisor(
+            num_subprocesses=1,
+            child_args=["--mode", "sleep"],
+            termination_grace_period_seconds=SUPERVISOR_EXIT_TIMEOUT_SECONDS,
+        )
+        reports = run.wait_for_children(1)
+        started_at = time.monotonic()
+
+        run.process.kill()
+        run.process.wait(timeout=SUPERVISOR_EXIT_TIMEOUT_SECONDS)
+        wait_until(lambda: not is_alive(reports["0"]["pid"]), message="the single subprocess to die")
+
+        assert time.monotonic() - started_at < SUPERVISOR_EXIT_TIMEOUT_SECONDS

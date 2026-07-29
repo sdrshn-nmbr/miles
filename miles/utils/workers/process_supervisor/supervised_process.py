@@ -1,10 +1,17 @@
 from __future__ import annotations
 
+import ctypes
+import functools
 import os
 import signal
 import subprocess
+import sys
 
 SUBPROCESS_INDEX_ENV_VAR = "MILES_SUPERVISOR_SUBPROCESS_INDEX"
+
+_LIBC_NAME = "libc.so.6"
+_ORPHANED_BEFORE_EXEC_EXIT_CODE = 1
+_PR_SET_PDEATHSIG = 1
 
 
 class SupervisedProcess:
@@ -20,6 +27,7 @@ class SupervisedProcess:
             command,
             env={**os.environ, SUBPROCESS_INDEX_ENV_VAR: str(index)},
             start_new_session=True,
+            preexec_fn=functools.partial(die_with_supervisor, supervisor_pid=os.getpid()),
         )
         return cls(index=index, popen=popen)
 
@@ -70,6 +78,23 @@ def any_group_alive(processes: list[SupervisedProcess]) -> bool:
 def signal_all_groups(processes: list[SupervisedProcess], sent_signal: signal.Signals) -> None:
     for process in processes:
         process.signal_group(sent_signal)
+
+
+def die_with_supervisor(*, supervisor_pid: int) -> None:
+    request_parent_death_signal()
+
+    if os.getppid() != supervisor_pid:
+        os._exit(_ORPHANED_BEFORE_EXEC_EXIT_CODE)
+
+
+def request_parent_death_signal() -> None:
+    if not sys.platform.startswith("linux"):
+        return
+
+    libc = ctypes.CDLL(_LIBC_NAME, use_errno=True)
+    if libc.prctl(_PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0:
+        error_number = ctypes.get_errno()
+        raise OSError(error_number, os.strerror(error_number))
 
 
 def _process_group_exists(process_group_id: int) -> bool:

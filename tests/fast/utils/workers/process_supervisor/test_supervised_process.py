@@ -1,12 +1,26 @@
 from __future__ import annotations
 
+import ctypes
 import os
 import signal
+import subprocess
+import sys
 
 import pytest
-from tests.fast.utils.workers.process_supervisor.utils import PROCESS_GROUP_ID, _fake_process, _killpg_raising
+from tests.fast.utils.workers.process_supervisor.utils import (
+    PROCESS_GROUP_ID,
+    _fake_libc,
+    _fake_process,
+    _killpg_raising,
+)
 
-from miles.utils.workers.process_supervisor.supervised_process import _process_group_exists
+import miles.utils.workers.process_supervisor.supervised_process as supervised_process_module
+from miles.utils.workers.process_supervisor.supervised_process import (
+    SupervisedProcess,
+    _process_group_exists,
+    die_with_supervisor,
+    request_parent_death_signal,
+)
 
 
 class TestSignalGroup:
@@ -81,6 +95,83 @@ class TestGroupExists:
 
         assert process.is_running is False
         assert process.popen.returncode == 7
+
+
+class TestParentDeathSignal:
+    def test_every_spawned_subprocess_asks_the_kernel_to_kill_it_with_the_supervisor(self, monkeypatch):
+        """A SIGKILLed supervisor runs no cleanup, so the ranks must be fate-shared by the kernel."""
+        captured: list[dict] = []
+
+        def popen(*args, **kwargs) -> subprocess.Popen:
+            captured.append(kwargs)
+            return _fake_process(PROCESS_GROUP_ID).popen
+
+        monkeypatch.setattr(subprocess, "Popen", popen)
+
+        SupervisedProcess.spawn(command=["true"], index=0)
+
+        assert captured[0]["preexec_fn"].func is die_with_supervisor
+        assert captured[0]["preexec_fn"].keywords == {"supervisor_pid": os.getpid()}
+
+    def test_the_death_signal_asked_for_is_sigkill(self, monkeypatch):
+        """SIGTERM could be ignored by the very rank we are trying to get rid of."""
+        libc = _fake_libc(monkeypatch)
+
+        request_parent_death_signal()
+
+        assert libc.calls == [(1, signal.SIGKILL, 0, 0, 0)]
+
+    def test_a_platform_without_prctl_is_left_alone(self, monkeypatch):
+        """The supervisor still has to run on macOS, where there is no libc.so.6 to load."""
+        monkeypatch.setattr(sys, "platform", "darwin")
+        monkeypatch.setattr(ctypes, "CDLL", _raise_on_load)
+
+        request_parent_death_signal()
+
+    def test_a_failing_prctl_is_reported_rather_than_ignored(self, monkeypatch):
+        """Silently losing the fate-share would leave ranks holding GPU memory after a crash."""
+        _fake_libc(monkeypatch, result=-1, errno_value=22)
+
+        with pytest.raises(OSError) as failure:
+            request_parent_death_signal()
+
+        assert failure.value.errno == 22
+
+    def test_a_supervisor_that_died_before_the_exec_takes_the_subprocess_with_it(self, monkeypatch):
+        """The death signal is armed too late to fire, so the orphan has to notice and leave."""
+        monkeypatch.setattr(supervised_process_module, "request_parent_death_signal", lambda: None)
+        monkeypatch.setattr(os, "getppid", lambda: 1)
+        exited: list[int] = []
+        monkeypatch.setattr(os, "_exit", lambda code: exited.append(code))
+
+        die_with_supervisor(supervisor_pid=os.getpid() + 1)
+
+        assert exited == [1]
+
+    def test_a_subprocess_whose_supervisor_is_still_alive_goes_on_to_exec(self, monkeypatch):
+        """The race check must not fire in the normal case, or nothing would ever start."""
+        monkeypatch.setattr(supervised_process_module, "request_parent_death_signal", lambda: None)
+        exited: list[int] = []
+        monkeypatch.setattr(os, "_exit", lambda code: exited.append(code))
+
+        die_with_supervisor(supervisor_pid=os.getppid())
+
+        assert exited == []
+
+    def test_the_death_signal_is_armed_before_the_race_is_checked(self, monkeypatch):
+        """Checking first would leave a window where the supervisor dies unnoticed and unarmed."""
+        order: list[str] = []
+        monkeypatch.setattr(supervised_process_module, "request_parent_death_signal", lambda: order.append("arm"))
+        monkeypatch.setattr(os, "getppid", lambda: order.append("check") or 1)
+        monkeypatch.setattr(os, "_exit", lambda code: None)
+
+        die_with_supervisor(supervisor_pid=0)
+
+        assert order == ["arm", "check"]
+
+
+def _raise_on_load(name: str, use_errno: bool) -> None:
+    raise OSError(f"{name} cannot be loaded here")
 
 
 class TestProcessGroupExists:
