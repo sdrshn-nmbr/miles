@@ -120,9 +120,9 @@ def _killpg_spy(monkeypatch, *, missing_group_ids: set[int] | None = None) -> li
     sent: list[tuple[int, int]] = []
 
     def killpg(process_group_id: int, sent_signal: int) -> None:
+        sent.append((process_group_id, sent_signal))
         if missing_group_ids and process_group_id in missing_group_ids:
             raise ProcessLookupError()
-        sent.append((process_group_id, sent_signal))
 
     monkeypatch.setattr(os, "killpg", killpg)
     return sent
