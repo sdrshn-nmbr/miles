@@ -4,13 +4,9 @@ import os
 import signal
 
 import pytest
+from tests.fast.utils.workers.process_supervisor.utils import PROCESS_GROUP_ID, _fake_child, _killpg_raising
 
 from miles.utils.workers.process_supervisor.child import _process_group_exists
-from tests.fast.utils.workers.process_supervisor.utils import (
-    PROCESS_GROUP_ID,
-    _fake_child,
-    _killpg_raising,
-)
 
 
 class TestSignalGroup:

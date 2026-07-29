@@ -199,8 +199,7 @@ class TestSubprocessLaunching:
 
         assert [child.index for child in supervisor._children] == [0, 1, 2]
         expected_lines = [
-            f"Spawned subprocess index={child.index} pid={child.process.pid}"
-            for child in supervisor._children
+            f"Spawned subprocess index={child.index} pid={child.process.pid}" for child in supervisor._children
         ]
         assert [line in caplog.text for line in expected_lines] == [True] * 3
 
