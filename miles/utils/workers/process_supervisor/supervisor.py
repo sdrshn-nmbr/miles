@@ -5,6 +5,7 @@ import os
 import signal
 import time
 from types import FrameType
+from typing import NamedTuple
 
 from miles.utils.workers.process_supervisor.supervised_process import (
     SupervisedProcess,
@@ -73,15 +74,15 @@ class ProcessSupervisor:
 
     def _reap_exited_processes(self) -> None:
         exit_codes: list[int] = []
-        for pid, exit_code in _reap_everything_exited():
-            process = find_running_process(self._processes, pid=pid)
+        for reaped in _reap_everything_exited():
+            process = find_running_process(self._processes, pid=reaped.pid)
             if process is None:
-                logger.info("Reaped orphan process pid=%s exit_code=%s", pid, exit_code)
+                logger.info("Reaped orphan process pid=%s exit_code=%s", reaped.pid, reaped.exit_code)
                 continue
 
-            process.record_exit(exit_code)
-            logger.warning("Subprocess index=%s pid=%s exited with %s", process.index, pid, exit_code)
-            exit_codes.append(exit_code)
+            process.record_exit(reaped.exit_code)
+            logger.warning("Subprocess index=%s pid=%s exited with %s", process.index, reaped.pid, reaped.exit_code)
+            exit_codes.append(reaped.exit_code)
 
         if exit_codes:
             self._shut_down_on_exit(exit_code=_first_failing_exit_code(exit_codes))
@@ -161,8 +162,8 @@ def _spawn_one(*, command: list[str], index: int) -> SupervisedProcess | None:
     return process
 
 
-def _reap_everything_exited() -> list[tuple[int, int]]:
-    reaped: list[tuple[int, int]] = []
+def _reap_everything_exited() -> list[_ReapedProcess]:
+    reaped: list[_ReapedProcess] = []
     while True:
         try:
             pid, wait_status = os.waitpid(-1, os.WNOHANG)
@@ -171,7 +172,12 @@ def _reap_everything_exited() -> list[tuple[int, int]]:
         if pid == 0:
             return reaped
 
-        reaped.append((pid, _exit_code_from_wait_status(wait_status)))
+        reaped.append(_ReapedProcess(pid=pid, exit_code=_exit_code_from_wait_status(wait_status)))
+
+
+class _ReapedProcess(NamedTuple):
+    pid: int
+    exit_code: int
 
 
 def _exit_code_from_wait_status(wait_status: int) -> int:
