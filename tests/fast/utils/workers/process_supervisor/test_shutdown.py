@@ -9,6 +9,7 @@ from tests.fast.utils.workers.process_supervisor.utils import (
     GRACE_PERIOD_SECONDS,
     GRACE_PERIOD_UPPER_BOUND_SLACK_SECONDS,
     PROCESS_GROUP_ID,
+    _deliver,
     _fake_process,
     _modes,
     _reap_once,
@@ -232,7 +233,9 @@ class TestSignalHandling:
         probe.supervisor._processes = [_fake_process(CHILD_PID)]
         monkeypatch.setattr(os, "waitpid", _WaitpidSpy([(0, 0), (0, 0), (CHILD_PID, 0)]))
         received_signals = _signal_sink(signal.SIGTERM)
-        _sleep_spy(monkeypatch, on_sleep=lambda count: received_signals.push(signal.SIGINT) if count == 1 else None)
+        _sleep_spy(
+            monkeypatch, on_sleep=lambda count: _deliver(received_signals, signal.SIGINT) if count == 1 else None
+        )
 
         probe.supervisor._supervise(received_signals)
 

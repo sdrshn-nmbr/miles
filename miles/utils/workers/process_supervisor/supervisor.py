@@ -146,11 +146,8 @@ class _SignalSink:
     def pop(self) -> signal.Signals | None:
         return self._received.pop(0) if self._received else None
 
-    def push(self, received_signal: signal.Signals) -> None:
-        self._received.append(received_signal)
-
     def _record(self, signum: int, frame: FrameType | None) -> None:
-        self.push(signal.Signals(signum))
+        self._received.append(signal.Signals(signum))
 
 
 def _spawn_one(*, command: list[str], index: int) -> SupervisedProcess | None:

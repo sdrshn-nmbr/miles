@@ -113,8 +113,12 @@ def _fake_process(pid: int, *, index: int = 0) -> SupervisedProcess:
 def _signal_sink(*received_signals: signal.Signals) -> _SignalSink:
     sink = _SignalSink()
     for received_signal in received_signals:
-        sink.push(received_signal)
+        _deliver(sink, received_signal)
     return sink
+
+
+def _deliver(sink: _SignalSink, received_signal: signal.Signals) -> None:
+    sink._record(received_signal, None)
 
 
 def _drain(sink: _SignalSink) -> list[signal.Signals]:
