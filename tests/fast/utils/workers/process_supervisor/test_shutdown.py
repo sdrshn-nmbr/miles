@@ -56,6 +56,7 @@ class TestSubprocessExit:
         assert run.wait_for_exit() == 128 + signal.SIGKILL
         assert _modes(reports) == {"0": "suicide", "1": "sleep"}
 
+
 class TestSignalHandling:
     def test_sigterm_is_forwarded_to_every_subprocess(self, launch_supervisor):
         """SIGTERM sent to the supervisor reaches every subprocess rather than stopping at it."""
