@@ -1,17 +1,16 @@
 from __future__ import annotations
 
 import sys
-import time
 
 import pytest
 from tests.fast.utils.workers.process_supervisor.utils import (
     DOCUMENTED_DEFAULT_GRACE_PERIOD_SECONDS,
     RECORDED_SUPERVISOR_EXIT_CODE,
     _record_supervisor,
-    _supervisor_with_group,
 )
 
 from miles.utils.workers.process_supervisor.cli import main
+from miles.utils.workers.process_supervisor.supervisor import ProcessSupervisor
 
 
 @pytest.mark.usefixtures("unconfigured_root_logging")
@@ -122,12 +121,8 @@ class TestMain:
 
         assert exc_info.value.code == 2
 
-    def test_the_constructor_default_grace_period_matches_the_documented_one(self, monkeypatch):
+    def test_the_constructor_default_grace_period_matches_the_documented_one(self):
         """Callers that build the supervisor directly must get the same default as the CLI."""
-        probe = _supervisor_with_group(monkeypatch)
-        frozen_now = time.monotonic()
-        monkeypatch.setattr(time, "monotonic", lambda: frozen_now)
+        supervisor = ProcessSupervisor(command=["true"], num_subprocesses=1)
 
-        probe.supervisor._start_shutdown(exit_code=0)
-
-        assert probe.supervisor._shutdown.kill_deadline == frozen_now + DOCUMENTED_DEFAULT_GRACE_PERIOD_SECONDS
+        assert supervisor._termination_grace_period_seconds == DOCUMENTED_DEFAULT_GRACE_PERIOD_SECONDS

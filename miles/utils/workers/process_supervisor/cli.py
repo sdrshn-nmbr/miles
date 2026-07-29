@@ -5,9 +5,9 @@ import logging
 import math
 import sys
 
-from miles.utils.workers.process_supervisor.supervised_process import SUBPROCESS_INDEX_ENV_VAR
 from miles.utils.workers.process_supervisor.supervisor import (
     _DEFAULT_TERMINATION_GRACE_PERIOD_SECONDS,
+    SUBPROCESS_INDEX_ENV_VAR,
     ProcessSupervisor,
 )
 

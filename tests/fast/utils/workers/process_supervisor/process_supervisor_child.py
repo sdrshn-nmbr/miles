@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from types import FrameType
 
-from miles.utils.workers.process_supervisor.supervised_process import SUBPROCESS_INDEX_ENV_VAR
+from miles.utils.workers.process_supervisor.supervisor import SUBPROCESS_INDEX_ENV_VAR
 
 ENV_MARKER_VAR = "MILES_TEST_ENV_MARKER"
 STDOUT_MARKER = "child-stdout-"

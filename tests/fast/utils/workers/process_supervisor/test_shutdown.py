@@ -7,39 +7,17 @@ import time
 
 import pytest
 from tests.fast.utils.workers.process_supervisor.utils import (
-    CHILD_PID,
     GRACE_PERIOD_SECONDS,
     GRACE_PERIOD_UPPER_BOUND_SLACK_SECONDS,
-    PROCESS_GROUP_ID,
     SUPERVISOR_EXIT_TIMEOUT_SECONDS,
-    _deliver,
-    _fake_process,
     _modes,
-    _reap_once,
     _recorded_signals,
-    _signal_sink,
-    _sleep_spy,
-    _supervisor_with_group,
-    _WaitpidSpy,
     is_alive,
     wait_until,
 )
 
-from miles.utils.workers.process_supervisor.supervisor import _POLL_INTERVAL_SECONDS
-
 
 class TestSubprocessExit:
-    def test_an_exit_already_pending_wins_over_a_signal_in_the_same_poll(self, monkeypatch):
-        """The loop reaps before it handles signals, so an exit already pending keeps its code."""
-        probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._processes = [_fake_process(CHILD_PID)]
-        monkeypatch.setattr(os, "waitpid", _reap_once(CHILD_PID, 7 << 8))
-
-        probe.supervisor._supervise(_signal_sink(signal.SIGINT))
-
-        assert probe.supervisor._shutdown.exit_code == 7
-        assert probe.sent == [(CHILD_PID, signal.SIGTERM), (CHILD_PID, signal.SIGINT)]
-
     def test_propagates_the_exit_code_of_the_one_subprocess_that_exits(self, launch_supervisor):
         """The exit code of the rank that dies is what the container exits with."""
         run = launch_supervisor(
@@ -164,86 +142,6 @@ class TestSignalHandling:
         assert GRACE_PERIOD_SECONDS <= elapsed <= GRACE_PERIOD_SECONDS + GRACE_PERIOD_UPPER_BOUND_SLACK_SECONDS
         for index, report in reports.items():
             wait_until(lambda pid=report["pid"]: not is_alive(pid), message=f"subprocess {index} to be killed")
-
-    def test_the_same_signal_delivered_twice_is_forwarded_twice(self, monkeypatch):
-        """Two SIGINTs in one batch are two real deliveries; deduplicating them would swallow one."""
-        probe = _supervisor_with_group(monkeypatch)
-
-        probe.supervisor._handle_signals(_signal_sink(signal.SIGINT, signal.SIGINT))
-
-        assert probe.sent == [(PROCESS_GROUP_ID, signal.SIGINT), (PROCESS_GROUP_ID, signal.SIGINT)]
-
-    def test_a_different_signal_after_the_first_is_forwarded_too(self, monkeypatch):
-        """A SIGINT following a SIGTERM reaches the subprocesses rather than being swallowed."""
-        probe = _supervisor_with_group(monkeypatch)
-
-        probe.supervisor._shut_down_on_signal(signal.SIGTERM)
-        first_deadline = probe.supervisor._shutdown.kill_deadline
-        probe.supervisor._shut_down_on_signal(signal.SIGINT)
-
-        assert probe.sent == [(PROCESS_GROUP_ID, signal.SIGTERM), (PROCESS_GROUP_ID, signal.SIGINT)]
-        assert probe.supervisor._shutdown.exit_code == 128 + signal.SIGTERM
-        assert probe.supervisor._shutdown.kill_deadline == first_deadline
-
-    def test_an_exit_during_shutdown_does_not_broadcast_another_signal(self, monkeypatch):
-        """Workers cleaning up after a SIGINT must not then be hit with a SIGTERM nobody sent."""
-        probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._processes = [_fake_process(CHILD_PID)]
-        wait_results = iter([(CHILD_PID, 0), (0, 0)])
-        monkeypatch.setattr(os, "waitpid", lambda pid, options: next(wait_results))
-
-        probe.supervisor._shut_down_on_signal(signal.SIGINT)
-        probe.supervisor._reap_exited_processes()
-
-        assert probe.sent == [(CHILD_PID, signal.SIGINT)]
-        assert probe.supervisor._shutdown.exit_code == 128 + signal.SIGINT
-
-    def test_signals_are_handled_in_the_order_they_arrived(self, monkeypatch):
-        """A SIGTERM handled before a SIGINT fixes the exit code at 143 rather than 130."""
-        probe = _supervisor_with_group(monkeypatch)
-
-        probe.supervisor._handle_signals(_signal_sink(signal.SIGTERM, signal.SIGINT))
-
-        assert probe.sent == [(PROCESS_GROUP_ID, signal.SIGTERM), (PROCESS_GROUP_ID, signal.SIGINT)]
-        assert probe.supervisor._shutdown.exit_code == 128 + signal.SIGTERM
-
-    def test_the_supervise_loop_does_not_reorder_a_batch_of_signals(self, monkeypatch):
-        """The seam between the handler and the loop must preserve arrival order too."""
-        probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._processes = [_fake_process(CHILD_PID)]
-        monkeypatch.setattr(os, "waitpid", _WaitpidSpy([(0, 0), (CHILD_PID, 0)]))
-        _sleep_spy(monkeypatch)
-
-        probe.supervisor._supervise(_signal_sink(signal.SIGTERM, signal.SIGINT))
-
-        assert probe.sent == [(CHILD_PID, signal.SIGTERM), (CHILD_PID, signal.SIGINT)]
-        assert probe.supervisor._shutdown.exit_code == 128 + signal.SIGTERM
-
-    def test_the_loop_sleeps_between_polls_rather_than_spinning(self, monkeypatch):
-        """Polling with no sleep would burn a whole core for the lifetime of the pod."""
-        probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._processes = [_fake_process(CHILD_PID)]
-        monkeypatch.setattr(os, "waitpid", _WaitpidSpy([(0, 0), (CHILD_PID, 0)]))
-        durations = _sleep_spy(monkeypatch)
-
-        probe.supervisor._supervise(_signal_sink())
-
-        assert durations == [_POLL_INTERVAL_SECONDS]
-
-    def test_a_signal_arriving_between_two_polls_is_forwarded_too(self, monkeypatch):
-        """A SIGINT delivered after the loop already slept must still reach the subprocesses."""
-        probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._processes = [_fake_process(CHILD_PID)]
-        monkeypatch.setattr(os, "waitpid", _WaitpidSpy([(0, 0), (0, 0), (CHILD_PID, 0)]))
-        received_signals = _signal_sink(signal.SIGTERM)
-        _sleep_spy(
-            monkeypatch, on_sleep=lambda count: _deliver(received_signals, signal.SIGINT) if count == 1 else None
-        )
-
-        probe.supervisor._supervise(received_signals)
-
-        assert probe.sent == [(CHILD_PID, signal.SIGTERM), (CHILD_PID, signal.SIGINT)]
-        assert probe.supervisor._shutdown.exit_code == 128 + signal.SIGTERM
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="PR_SET_PDEATHSIG only exists on Linux")

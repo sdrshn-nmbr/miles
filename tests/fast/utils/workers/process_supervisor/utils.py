@@ -8,12 +8,10 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import miles.utils.workers.process_supervisor.cli as cli_module
-from miles.utils.workers.process_supervisor.supervised_process import SupervisedProcess
-from miles.utils.workers.process_supervisor.supervisor import ProcessSupervisor, _Shutdown, _SignalSink
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
 CHILD_SCRIPT = Path(__file__).resolve().with_name("process_supervisor_child.py")
@@ -23,15 +21,8 @@ GRACE_PERIOD_SECONDS = 0.5
 GRACE_PERIOD_UPPER_BOUND_SLACK_SECONDS = 3.0
 DOCUMENTED_SUBPROCESS_INDEX_ENV_VAR = "MILES_SUPERVISOR_SUBPROCESS_INDEX"
 DOCUMENTED_DEFAULT_GRACE_PERIOD_SECONDS = 30.0
-DOCUMENTATION_PATH = REPO_ROOT / "docs" / "developer" / "process-supervisor.md"
-PARTIAL_SPAWN_SCRIPT = Path(__file__).resolve().with_name("process_supervisor_partial_spawn.py")
-PROCESS_GROUP_ID = 4001
 CHILD_PID = 4002
-OTHER_PROCESS_GROUP_ID = 4003
-THIRD_PROCESS_GROUP_ID = 4005
-FOURTH_PROCESS_GROUP_ID = 4006
 OTHER_CHILD_PID = 4004
-ORPHAN_PID = 4242
 RECORDED_SUPERVISOR_EXIT_CODE = 17
 
 
@@ -108,47 +99,32 @@ def kill_process(pid: int) -> None:
         pass
 
 
-def _fake_process(pid: int, *, index: int = 0) -> SupervisedProcess:
-    return SupervisedProcess(index=index, popen=_FakePopen(pid=pid))
+def _fake_context(*, poll_results: dict[int, list[int | None]]) -> _FakeContext:
+    handlers = {
+        index: _FakeSubprocessHandler(proc=_FakePopen(pid=CHILD_PID + index, poll_results=results))
+        for index, results in poll_results.items()
+    }
+    return _FakeContext(subprocess_handlers=handlers)
 
 
-def _signal_sink(*received_signals: signal.Signals) -> _SignalSink:
-    sink = _SignalSink()
-    for received_signal in received_signals:
-        _deliver(sink, received_signal)
-    return sink
+def _fake_libc(monkeypatch, *, result: int = 0, errno_value: int = 0) -> _FakeLibc:
+    libc = _FakeLibc(result)
+    monkeypatch.setattr(ctypes, "CDLL", lambda name, use_errno: libc)
+    monkeypatch.setattr(ctypes, "get_errno", lambda: errno_value)
+    monkeypatch.setattr(sys, "platform", "linux")
+    return libc
 
 
-def _deliver(sink: _SignalSink, received_signal: signal.Signals) -> None:
-    sink._record(received_signal, None)
-
-
-def _drain(sink: _SignalSink) -> list[signal.Signals]:
-    received: list[signal.Signals] = []
-    while (received_signal := sink.pop()) is not None:
-        received.append(received_signal)
-    return received
-
-
-def _supervisor_with_group(monkeypatch) -> _SupervisorProbe:
-    supervisor = ProcessSupervisor(command=["true"], num_subprocesses=1)
-    supervisor._processes = [_fake_process(PROCESS_GROUP_ID)]
+def _killpg_spy(monkeypatch, *, missing_group_ids: set[int] | None = None) -> list[tuple[int, int]]:
     sent: list[tuple[int, int]] = []
 
-    def killpg(pid: int, sent_signal: int) -> None:
-        if sent_signal == 0:
+    def killpg(process_group_id: int, sent_signal: int) -> None:
+        if missing_group_ids and process_group_id in missing_group_ids:
             raise ProcessLookupError()
-        sent.append((pid, sent_signal))
+        sent.append((process_group_id, sent_signal))
 
     monkeypatch.setattr(os, "killpg", killpg)
-    return _SupervisorProbe(supervisor=supervisor, sent=sent)
-
-
-def _shutting_down_supervisor() -> ProcessSupervisor:
-    supervisor = ProcessSupervisor(command=["true"], num_subprocesses=1)
-    supervisor._processes = [_fake_process(PROCESS_GROUP_ID)]
-    supervisor._shutdown = _Shutdown(exit_code=0, grace_period_seconds=60.0)
-    return supervisor
+    return sent
 
 
 def _sleep_spy(monkeypatch, *, on_sleep: Callable[[int], None] | None = None) -> list[float]:
@@ -161,21 +137,6 @@ def _sleep_spy(monkeypatch, *, on_sleep: Callable[[int], None] | None = None) ->
 
     monkeypatch.setattr(time, "sleep", sleep)
     return durations
-
-
-def _killpg_missing_for(missing_group_ids: set[int]) -> Callable[[int, int], None]:
-    def killpg(process_group_id: int, sent_signal: int) -> None:
-        if process_group_id in missing_group_ids:
-            raise ProcessLookupError()
-
-    return killpg
-
-
-def _killpg_raising(error: OSError) -> Callable[[int, int], None]:
-    def killpg(process_group_id: int, sent_signal: int) -> None:
-        raise error
-
-    return killpg
 
 
 def _record_supervisor(monkeypatch) -> list[dict]:
@@ -192,21 +153,8 @@ def _record_supervisor(monkeypatch) -> list[dict]:
     return created
 
 
-def _raise_runtime_error(*args, **kwargs) -> None:
-    raise RuntimeError("supervision failed")
-
-
 def _raise_os_error(*args, **kwargs) -> None:
-    raise OSError("cannot install the handler")
-
-
-def _reap_once(pid: int, wait_status: int) -> Callable[[int, int], tuple[int, int]]:
-    results = iter([(pid, wait_status)])
-
-    def waitpid(target_pid: int, options: int) -> tuple[int, int]:
-        return next(results, (0, 0))
-
-    return waitpid
+    raise OSError("cannot spawn")
 
 
 def _modes(reports: dict[str, dict]) -> dict[str, str]:
@@ -226,33 +174,6 @@ def _recorded_signals(run: SupervisorRun) -> dict[str, int]:
     return {path.name.removeprefix("signal-"): int(path.read_text()) for path in run.report_dir.glob("signal-*")}
 
 
-class _SpawnOnceThenFail:
-    def __init__(self, first_result: subprocess.Popen) -> None:
-        self._first_result = first_result
-        self.calls = 0
-
-    def __call__(self, *args, **kwargs) -> subprocess.Popen:
-        self.calls += 1
-        if self.calls > 1:
-            raise OSError("cannot spawn")
-        return self._first_result
-
-
-def _spawn_once_then_fail() -> _SpawnOnceThenFail:
-    return _SpawnOnceThenFail(_FakePopen(pid=PROCESS_GROUP_ID))
-
-
-def _spawn_distinct_fakes() -> Callable[..., subprocess.Popen]:
-    spawned = 0
-
-    def popen(*args, **kwargs) -> subprocess.Popen:
-        nonlocal spawned
-        spawned += 1
-        return _FakePopen(pid=PROCESS_GROUP_ID + spawned)
-
-    return popen
-
-
 class _FakeLibc:
     def __init__(self, result: int) -> None:
         self._result = result
@@ -263,34 +184,30 @@ class _FakeLibc:
         return self._result
 
 
-def _fake_libc(monkeypatch, *, result: int = 0, errno_value: int = 0) -> _FakeLibc:
-    libc = _FakeLibc(result)
-    monkeypatch.setattr(ctypes, "CDLL", lambda name, use_errno: libc)
-    monkeypatch.setattr(ctypes, "get_errno", lambda: errno_value)
-    monkeypatch.setattr(sys, "platform", "linux")
-    return libc
-
-
-class _WaitpidSpy:
-    def __init__(self, results: list[tuple[int, int] | BaseException]) -> None:
-        self._results = iter(results)
-        self.calls: list[tuple[int, int]] = []
-
-    def __call__(self, pid: int, options: int) -> tuple[int, int]:
-        self.calls.append((pid, options))
-        result = next(self._results, (0, 0))
-        if isinstance(result, BaseException):
-            raise result
-        return result
-
-
 @dataclass
 class _FakePopen:
     pid: int
-    returncode: int | None = None
+    poll_results: list[int | None] = field(default_factory=lambda: [None])
+
+    def poll(self) -> int | None:
+        return self.poll_results.pop(0) if len(self.poll_results) > 1 else self.poll_results[0]
 
 
 @dataclass
-class _SupervisorProbe:
-    supervisor: ProcessSupervisor
-    sent: list[tuple[int, int]]
+class _FakeSubprocessHandler:
+    proc: _FakePopen
+
+
+@dataclass
+class _FakeContext:
+    subprocess_handlers: dict[int, _FakeSubprocessHandler]
+    closed: list[tuple[signal.Signals, float]] = field(default_factory=list)
+    on_close: Callable[[], None] | None = None
+
+    def pids(self) -> dict[int, int]:
+        return {index: handler.proc.pid for index, handler in self.subprocess_handlers.items()}
+
+    def close(self, death_sig: signal.Signals, timeout: float) -> None:
+        self.closed.append((death_sig, timeout))
+        if self.on_close is not None:
+            self.on_close()
