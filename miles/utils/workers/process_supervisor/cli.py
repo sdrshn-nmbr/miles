@@ -48,7 +48,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "Run several copies of one command inside a single container and tie their lifetimes together. "
             f"Every copy runs in its own session and gets {SUBPROCESS_INDEX_ENV_VAR} set to its index. "
             "The first copy to exit takes down all the others, and the supervisor exits with its exit code. "
-            "A copy that leaves its process group by calling setsid or setpgid will not be killed."
+            "Every copy is killed when the supervisor exits, even one that left its own process group."
         ),
     )
     parser.add_argument("--num-subprocesses", type=int, required=True, help="How many copies of the command to run")

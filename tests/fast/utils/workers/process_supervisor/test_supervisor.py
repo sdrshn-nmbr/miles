@@ -20,8 +20,6 @@ from miles.utils.workers.process_supervisor.supervisor import (
     _POLL_INTERVAL_SECONDS,
     SUBPROCESS_INDEX_ENV_VAR,
     ProcessSupervisor,
-    abandoned_process_group_ids,
-    exit_codes_of_finished_subprocesses,
 )
 
 GRACE_PERIOD_SECONDS = 1.5
@@ -50,13 +48,17 @@ class TestSpawning:
         assert started[0]["entrypoint"] == sys.executable
         assert started[0]["args"] == {0: expected_args, 1: expected_args}
 
-    def test_neither_standard_stream_is_redirected_to_a_log_directory(self, monkeypatch):
-        """Container logs come from the subprocesses, so torchelastic must not capture them."""
+    def test_neither_standard_stream_is_redirected_or_tailed(self, monkeypatch):
+        """Redirecting swallows the container log, and tailing spins a polling thread per stream forever."""
         started = _record_start_processes(monkeypatch)
 
-        _supervisor()._spawn_all()
+        _supervisor(num_subprocesses=2)._spawn_all()
 
-        assert started[0]["logs_specs"].root_log_dir == os.devnull
+        destinations = started[0]["logs_specs"].reify({0: {}, 1: {}})
+        assert destinations.stdouts == {0: "", 1: ""}
+        assert destinations.stderrs == {0: "", 1: ""}
+        assert destinations.tee_stdouts == {}
+        assert destinations.tee_stderrs == {}
 
     def test_each_spawned_subprocess_is_logged_under_its_own_index(self, monkeypatch, caplog):
         """An operator maps a rank to a pid using this line and nothing else."""
@@ -217,40 +219,6 @@ class TestProcessGroupSweep:
         _supervisor(num_subprocesses=2)._supervise(context)
 
         assert (CHILD_PID + 1, signal.SIGKILL) in sent
-
-
-class TestAbandonedProcessGroupIds:
-    def test_only_the_groups_whose_subprocess_exited_are_reported(self):
-        """A group whose leader still runs is torchelastic's business, not ours."""
-        context = _fake_context(poll_results={0: [0], 1: [None], 2: [7]})
-
-        assert abandoned_process_group_ids(context) == [CHILD_PID, CHILD_PID + 2]
-
-    def test_nothing_is_reported_while_every_subprocess_runs(self):
-        """A shutdown started by a signal has no abandoned group to clean up."""
-        context = _fake_context(poll_results={0: [None], 1: [None]})
-
-        assert abandoned_process_group_ids(context) == []
-
-
-class TestExitCodesOfFinishedSubprocesses:
-    def test_only_the_subprocesses_that_finished_are_reported(self):
-        """A rank that is still running has no exit code to propagate yet."""
-        context = _fake_context(poll_results={0: [None], 1: [3], 2: [None]})
-
-        assert exit_codes_of_finished_subprocesses(context) == {1: 3}
-
-    def test_nothing_is_reported_while_every_subprocess_runs(self):
-        """An empty result is what keeps the supervise loop polling."""
-        context = _fake_context(poll_results={0: [None], 1: [None]})
-
-        assert exit_codes_of_finished_subprocesses(context) == {}
-
-    def test_a_signalled_death_is_translated_for_every_subprocess(self):
-        """The translation belongs to the collector so no caller has to remember it."""
-        context = _fake_context(poll_results={0: [-int(signal.SIGTERM)], 1: [0]})
-
-        assert exit_codes_of_finished_subprocesses(context) == {0: 128 + signal.SIGTERM, 1: 0}
 
 
 def _supervisor(*, command: list[str] | None = None, num_subprocesses: int = 1) -> ProcessSupervisor:

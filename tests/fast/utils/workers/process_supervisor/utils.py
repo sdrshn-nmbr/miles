@@ -22,7 +22,6 @@ GRACE_PERIOD_UPPER_BOUND_SLACK_SECONDS = 3.0
 DOCUMENTED_SUBPROCESS_INDEX_ENV_VAR = "MILES_SUPERVISOR_SUBPROCESS_INDEX"
 DOCUMENTED_DEFAULT_GRACE_PERIOD_SECONDS = 30.0
 CHILD_PID = 4002
-OTHER_CHILD_PID = 4004
 RECORDED_SUPERVISOR_EXIT_CODE = 17
 
 
@@ -30,7 +29,6 @@ RECORDED_SUPERVISOR_EXIT_CODE = 17
 class SupervisorRun:
     process: subprocess.Popen
     report_dir: Path
-    captured_output: subprocess.CompletedProcess | None = None
 
     def wait_for_children(self, count: int) -> dict[str, dict]:
         wait_until(lambda: len(self.reports()) == count, message=f"{count} children to report in")
@@ -127,15 +125,9 @@ def _killpg_spy(monkeypatch, *, missing_group_ids: set[int] | None = None) -> li
     return sent
 
 
-def _sleep_spy(monkeypatch, *, on_sleep: Callable[[int], None] | None = None) -> list[float]:
+def _sleep_spy(monkeypatch) -> list[float]:
     durations: list[float] = []
-
-    def sleep(duration: float) -> None:
-        durations.append(duration)
-        if on_sleep is not None:
-            on_sleep(len(durations))
-
-    monkeypatch.setattr(time, "sleep", sleep)
+    monkeypatch.setattr(time, "sleep", lambda duration: durations.append(duration))
     return durations
 
 
