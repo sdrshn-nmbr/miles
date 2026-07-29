@@ -248,7 +248,6 @@
        "developer/debug",
        "developer/migration",
        "developer/architecture",
-       "developer/process-supervisor",
        "developer/experimental-features"
       ]
      }

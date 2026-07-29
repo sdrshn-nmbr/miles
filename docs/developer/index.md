@@ -31,12 +31,6 @@ short tour for new contributors.
 
   </Card>
 
-  <Card title="Process Supervisor" icon="sitemap" href="/developer/process-supervisor">
-
-    Running several ranks in one container and tying their lifetimes together.
-
-  </Card>
-
   <Card title="Experimental Features" icon="flask" href="/developer/experimental-features">
 
     Opt-in backends and features (FSDP, …) that aren't production-ready yet.
