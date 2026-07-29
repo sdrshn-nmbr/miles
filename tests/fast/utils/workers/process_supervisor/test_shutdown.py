@@ -31,17 +31,19 @@ class TestSubprocessExit:
         for index, report in reports.items():
             wait_until(lambda pid=report["pid"]: not is_alive(pid), message=f"subprocess {index} to be killed")
 
-    def test_a_successful_exit_also_takes_down_the_others(self, launch_supervisor):
-        """Exit code 0 is treated like any other exit: the remaining subprocesses are killed too."""
+    def test_a_successful_exit_leaves_the_others_running(self, launch_supervisor):
+        """A rank finishing cleanly is not a failure, so the rest of the batch keeps running without it."""
         run = launch_supervisor(
             num_subprocesses=2,
             child_args=["--mode", "exit", "--only-index", "0", "--exit-code", "0", "--wait-for-reports", "2"],
         )
         reports = run.wait_for_children(2)
+        wait_until(lambda: not is_alive(reports["0"]["pid"]), message="the exiting subprocess to be gone")
 
-        assert run.wait_for_exit() == 0
-        assert _modes(reports) == {"0": "exit", "1": "sleep"}
-        wait_until(lambda: not is_alive(reports["1"]["pid"]), message="the surviving subprocess to be killed")
+        time.sleep(0.5)
+
+        assert run.process.poll() is None
+        assert is_alive(reports["1"]["pid"])
 
     def test_a_subprocess_killed_by_a_signal_maps_to_128_plus_the_signal(self, launch_supervisor):
         """A subprocess dying from SIGKILL surfaces as exit code 137, the shell convention."""
@@ -53,83 +55,6 @@ class TestSubprocessExit:
 
         assert run.wait_for_exit() == 128 + signal.SIGKILL
         assert _modes(reports) == {"0": "suicide", "1": "sleep"}
-
-    def test_grandchildren_die_with_their_subprocess(self, launch_supervisor):
-        """Killing is per process group, so a process spawned by a subprocess is killed as well."""
-        run = launch_supervisor(
-            num_subprocesses=2,
-            child_args=[
-                "--mode",
-                "exit",
-                "--only-index",
-                "0",
-                "--spawn-grandchild",
-                "--exit-code",
-                "3",
-                "--wait-for-reports",
-                "2",
-            ],
-        )
-        reports = run.wait_for_children(2)
-        grandchild_pid = reports["0"]["grandchild_pid"]
-
-        assert run.wait_for_exit() == 3
-        assert _modes(reports) == {"0": "exit", "1": "sleep"}
-        wait_until(lambda: not is_alive(grandchild_pid), message="the grandchild to be killed")
-
-    def test_a_grandchild_outliving_its_subprocess_still_gets_the_grace_period(self, launch_supervisor):
-        """Descendants left behind by an exited subprocess get the grace period before the SIGKILL."""
-        run = launch_supervisor(
-            num_subprocesses=2,
-            termination_grace_period_seconds=GRACE_PERIOD_SECONDS,
-            child_args=[
-                "--mode",
-                "exit",
-                "--only-index",
-                "0",
-                "--spawn-grandchild",
-                "--stubborn-grandchild",
-                "--exit-code",
-                "3",
-                "--wait-for-reports",
-                "2",
-            ],
-        )
-        reports = run.wait_for_children(2)
-        grandchild_pid = reports["0"]["grandchild_pid"]
-
-        assert run.wait_for_exit() == 3
-        elapsed = time.monotonic() - float((run.report_dir / "exited-at-0").read_text())
-        assert GRACE_PERIOD_SECONDS <= elapsed <= GRACE_PERIOD_SECONDS + GRACE_PERIOD_UPPER_BOUND_SLACK_SECONDS
-        wait_until(lambda: not is_alive(grandchild_pid), message="the stubborn grandchild to be killed")
-
-
-class TestAbandonedDescendants:
-    def test_a_grandchild_of_the_only_subprocess_still_gets_the_whole_grace_period(self, launch_supervisor):
-        """With no other subprocess left to wait for, nothing but our own deadline holds the SIGKILL back."""
-        grace_period_seconds = 2.0
-        run = launch_supervisor(
-            num_subprocesses=1,
-            termination_grace_period_seconds=grace_period_seconds,
-            child_args=[
-                "--mode",
-                "exit",
-                "--spawn-grandchild",
-                "--stubborn-grandchild",
-                "--exit-code",
-                "3",
-                "--wait-for-reports",
-                "1",
-            ],
-        )
-        reports = run.wait_for_children(1)
-        grandchild_pid = reports["0"]["grandchild_pid"]
-
-        assert run.wait_for_exit() == 3
-        elapsed = time.monotonic() - float((run.report_dir / "exited-at-0").read_text())
-        assert grace_period_seconds <= elapsed <= grace_period_seconds + GRACE_PERIOD_UPPER_BOUND_SLACK_SECONDS
-        wait_until(lambda: not is_alive(grandchild_pid), message="the stubborn grandchild to be killed")
-
 
 class TestSignalHandling:
     def test_sigterm_is_forwarded_to_every_subprocess(self, launch_supervisor):
@@ -151,6 +76,17 @@ class TestSignalHandling:
 
         assert run.wait_for_exit() == 128 + signal.SIGINT
         assert _recorded_signals(run) == {"0": signal.SIGINT, "1": signal.SIGINT}
+
+    def test_grandchildren_of_a_running_subprocess_die_with_its_group(self, launch_supervisor):
+        """Forwarding is per process group, so a process spawned by a subprocess is taken down too."""
+        run = launch_supervisor(num_subprocesses=1, child_args=["--mode", "sleep", "--spawn-grandchild"])
+        reports = run.wait_for_children(1)
+        grandchild_pid = reports["0"]["grandchild_pid"]
+
+        os.kill(run.process.pid, signal.SIGTERM)
+
+        assert run.wait_for_exit() == 128 + signal.SIGTERM
+        wait_until(lambda: not is_alive(grandchild_pid), message="the grandchild to be killed")
 
     def test_a_subprocess_ignoring_sigterm_is_killed_after_the_grace_period(self, launch_supervisor):
         """A subprocess that ignores SIGTERM is SIGKILLed once the grace period expires."""

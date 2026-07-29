@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import ctypes
-import itertools
 import json
 import os
 import signal
@@ -12,7 +11,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from torch.distributed.elastic.multiprocessing.api import SignalException
+from torch.distributed.elastic.multiprocessing.api import RunProcsResult
+from torch.distributed.elastic.multiprocessing.errors import ProcessFailure
 
 import miles.utils.workers.process_supervisor.cli as cli_module
 
@@ -100,12 +100,28 @@ def kill_process(pid: int) -> None:
         pass
 
 
-def _fake_context(*, poll_results: dict[int, list[int | None]]) -> _FakeContext:
-    handlers = {
-        index: _FakeSubprocessHandler(proc=_FakePopen(pid=CHILD_PID + index, poll_results=results))
-        for index, results in poll_results.items()
-    }
-    return _FakeContext(subprocess_handlers=handlers)
+def _fake_context(
+    *,
+    num_subprocesses: int = 1,
+    wait_outcome: RunProcsResult | BaseException | None = None,
+) -> _FakeContext:
+    pids = {index: CHILD_PID + index for index in range(num_subprocesses)}
+    return _FakeContext(pids_by_index=pids, wait_outcome=wait_outcome)
+
+
+def _run_result(failures: dict[int, ProcessFailure] | None = None) -> RunProcsResult:
+    return RunProcsResult(failures=failures or {})
+
+
+def _failure(*, local_rank: int = 0, exitcode: int, timestamp: int = 0) -> ProcessFailure:
+    failure = ProcessFailure(
+        local_rank=local_rank,
+        pid=CHILD_PID + local_rank,
+        exitcode=exitcode,
+        error_file=os.devnull,
+    )
+    failure.timestamp = timestamp
+    return failure
 
 
 def _fake_libc(monkeypatch, *, result: int = 0, errno_value: int = 0) -> _FakeLibc:
@@ -114,40 +130,6 @@ def _fake_libc(monkeypatch, *, result: int = 0, errno_value: int = 0) -> _FakeLi
     monkeypatch.setattr(ctypes, "get_errno", lambda: errno_value)
     monkeypatch.setattr(sys, "platform", "linux")
     return libc
-
-
-def _killpg_spy(monkeypatch, *, missing_group_ids: set[int] | None = None) -> list[tuple[int, int]]:
-    sent: list[tuple[int, int]] = []
-
-    def killpg(process_group_id: int, sent_signal: int) -> None:
-        sent.append((process_group_id, sent_signal))
-        if missing_group_ids and process_group_id in missing_group_ids:
-            raise ProcessLookupError()
-
-    monkeypatch.setattr(os, "killpg", killpg)
-    return sent
-
-
-def _advancing_clock(monkeypatch, *, step_seconds: float = 10.0) -> None:
-    ticks = itertools.count()
-    monkeypatch.setattr(time, "monotonic", lambda: next(ticks) * step_seconds)
-
-
-def _signal_during_sleep(monkeypatch, received_signal: signal.Signals) -> None:
-    slept: list[float] = []
-
-    def sleep(duration: float) -> None:
-        slept.append(duration)
-        if len(slept) == 1:
-            raise SignalException(f"got {received_signal}", sigval=received_signal)
-
-    monkeypatch.setattr(time, "sleep", sleep)
-
-
-def _sleep_spy(monkeypatch) -> list[float]:
-    durations: list[float] = []
-    monkeypatch.setattr(time, "sleep", lambda duration: durations.append(duration))
-    return durations
 
 
 def _record_supervisor(monkeypatch) -> list[dict]:
@@ -196,22 +178,18 @@ class _FakeLibc:
 
 
 @dataclass
-class _FakePopen:
-    pid: int
-    poll_results: list[int | None] = field(default_factory=lambda: [None])
-
-    def poll(self) -> int | None:
-        return self.poll_results.pop(0) if len(self.poll_results) > 1 else self.poll_results[0]
-
-
-@dataclass
-class _FakeSubprocessHandler:
-    proc: _FakePopen
-
-
-@dataclass
 class _FakeContext:
-    subprocess_handlers: dict[int, _FakeSubprocessHandler]
+    pids_by_index: dict[int, int]
+    wait_outcome: RunProcsResult | BaseException | None = None
+    close_calls: list[tuple[signal.Signals | None, float]] = field(default_factory=list)
 
     def pids(self) -> dict[int, int]:
-        return {index: handler.proc.pid for index, handler in self.subprocess_handlers.items()}
+        return self.pids_by_index
+
+    def wait(self) -> RunProcsResult | None:
+        if isinstance(self.wait_outcome, BaseException):
+            raise self.wait_outcome
+        return self.wait_outcome
+
+    def close(self, death_sig: signal.Signals | None = None, timeout: float = 30) -> None:
+        self.close_calls.append((death_sig, timeout))

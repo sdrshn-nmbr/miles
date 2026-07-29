@@ -3,8 +3,9 @@ from __future__ import annotations
 import signal
 
 import pytest
+from tests.fast.utils.workers.process_supervisor.utils import _failure, _run_result
 
-from miles.utils.workers.process_supervisor.supervisor import _exit_code_from_wait_result, _first_failing_exit_code
+from miles.utils.workers.process_supervisor.supervisor import _exit_code_from_result, _exit_code_from_wait_result
 
 
 class TestExitCodeFromWaitResult:
@@ -26,23 +27,33 @@ class TestExitCodeFromWaitResult:
         assert _exit_code_from_wait_result(-int(signum)) == 128 + signum
 
 
-class TestFirstFailingExitCode:
-    def test_a_single_exit_is_reported_as_is(self):
-        """One finished subprocess reports its own exit code."""
-        assert _first_failing_exit_code([0]) == 0
+class TestExitCodeFromResult:
+    def test_a_run_without_failures_is_a_success(self):
+        """A batch where every rank exited zero produces no failures at all."""
+        assert _exit_code_from_result(_run_result()) == 0
 
-    def test_a_failure_wins_over_a_success_seen_in_the_same_poll(self):
-        """One poll can see several exits at once, and a failing code is preferred over a zero."""
-        assert _first_failing_exit_code([0, 7, 0]) == 7
+    def test_the_earliest_failure_decides(self):
+        """The rank that died first is the cause; everything after it is a consequence."""
+        failures = {
+            0: _failure(exitcode=9, timestamp=20),
+            1: _failure(local_rank=1, exitcode=7, timestamp=10),
+        }
+        assert _exit_code_from_result(_run_result(failures)) == 7
 
-    def test_the_earliest_failure_wins_over_a_later_one(self):
-        """Among several failures the first one seen is the one reported."""
-        assert _first_failing_exit_code([0, 7, 9]) == 7
+    def test_a_real_exit_code_beats_a_signal_death_in_the_same_second(self):
+        """Timestamps have second resolution, so the SIGTERMed peers often tie with the real cause."""
+        failures = {
+            0: _failure(exitcode=-int(signal.SIGTERM), timestamp=10),
+            1: _failure(local_rank=1, exitcode=7, timestamp=10),
+        }
+        assert _exit_code_from_result(_run_result(failures)) == 7
 
-    def test_a_failure_in_first_position_is_not_skipped(self):
-        """The search starts at the first element rather than assuming it is a success."""
-        assert _first_failing_exit_code([7, 9]) == 7
+    def test_a_signalled_earliest_failure_maps_to_128_plus_the_signal(self):
+        """A rank dying of SIGKILL surfaces as 137, the shell convention."""
+        failures = {0: _failure(exitcode=-int(signal.SIGKILL), timestamp=10)}
+        assert _exit_code_from_result(_run_result(failures)) == 128 + signal.SIGKILL
 
     def test_the_highest_exit_code_is_reported_unchanged(self):
         """Exit code 255 must not be masked down into the low seven bits."""
-        assert _first_failing_exit_code([0, 255]) == 255
+        failures = {0: _failure(exitcode=255, timestamp=10)}
+        assert _exit_code_from_result(_run_result(failures)) == 255
