@@ -25,7 +25,8 @@ from tests.fast.utils.workers.process_supervisor.utils import (
 )
 
 import miles.utils.workers.process_supervisor.supervisor as supervisor_module
-from miles.utils.workers.process_supervisor.supervisor import ProcessSupervisor, _Shutdown
+from miles.utils.workers.process_supervisor.shutdown import Shutdown
+from miles.utils.workers.process_supervisor.supervisor import ProcessSupervisor
 
 
 class TestOrphanReaping:
@@ -131,7 +132,7 @@ class TestGracePeriodEscalation:
     def test_nothing_is_escalated_before_the_deadline(self, monkeypatch):
         """A subprocess still inside its grace period is left to exit on its own."""
         probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._shutdown = _Shutdown(exit_code=0, kill_deadline=time.monotonic() + 60.0)
+        probe.supervisor._shutdown = Shutdown(exit_code=0, grace_period_seconds=60.0)
 
         probe.supervisor._escalate_if_grace_period_expired()
 
@@ -140,7 +141,7 @@ class TestGracePeriodEscalation:
     def test_an_expired_deadline_sigkills_every_group(self, monkeypatch):
         """Once the grace period is over the remaining process groups are killed outright."""
         probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._shutdown = _Shutdown(exit_code=0, kill_deadline=time.monotonic() - 1.0)
+        probe.supervisor._shutdown = Shutdown(exit_code=0, grace_period_seconds=-1.0)
 
         probe.supervisor._escalate_if_grace_period_expired()
 
@@ -150,7 +151,7 @@ class TestGracePeriodEscalation:
     def test_the_sigkill_is_sent_only_once(self, monkeypatch):
         """Later loop iterations must not keep re-killing groups that are already gone."""
         probe = _supervisor_with_group(monkeypatch)
-        probe.supervisor._shutdown = _Shutdown(exit_code=0, kill_deadline=time.monotonic() - 1.0)
+        probe.supervisor._shutdown = Shutdown(exit_code=0, grace_period_seconds=-1.0)
 
         probe.supervisor._escalate_if_grace_period_expired()
         probe.supervisor._escalate_if_grace_period_expired()
@@ -161,8 +162,8 @@ class TestGracePeriodEscalation:
         """Waiting one more loop iteration at the deadline would overrun the pod's own deadline."""
         probe = _supervisor_with_group(monkeypatch)
         frozen_now = time.monotonic()
-        probe.supervisor._shutdown = _Shutdown(exit_code=0, kill_deadline=frozen_now)
         monkeypatch.setattr(time, "monotonic", lambda: frozen_now)
+        probe.supervisor._shutdown = Shutdown(exit_code=0, grace_period_seconds=0.0)
 
         probe.supervisor._escalate_if_grace_period_expired()
 

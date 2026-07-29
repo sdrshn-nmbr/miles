@@ -39,11 +39,11 @@ from tests.fast.utils.workers.process_supervisor.utils import (
 
 import miles.utils.workers.process_supervisor.supervisor as supervisor_module
 from miles.utils.workers.process_supervisor.cli import main
+from miles.utils.workers.process_supervisor.shutdown import Shutdown
 from miles.utils.workers.process_supervisor.supervised_process import SUBPROCESS_INDEX_ENV_VAR
 from miles.utils.workers.process_supervisor.supervisor import (
     _DEFAULT_TERMINATION_GRACE_PERIOD_SECONDS,
     ProcessSupervisor,
-    _Shutdown,
 )
 
 
@@ -240,7 +240,7 @@ class TestSubprocessLaunching:
         """An operator reconstructs why a pod died from the forwarded signal and the escalation."""
         probe = _supervisor_with_group(monkeypatch)
         probe.supervisor._processes = [_fake_process(CHILD_PID)]
-        probe.supervisor._shutdown = _Shutdown(exit_code=0, kill_deadline=time.monotonic() - 1.0)
+        probe.supervisor._shutdown = Shutdown(exit_code=0, grace_period_seconds=-1.0)
 
         with caplog.at_level(logging.INFO, logger=supervisor_module.__name__):
             probe.supervisor._handle_signals([signal.SIGTERM])

@@ -6,9 +6,9 @@ import os
 import signal
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
 from types import FrameType
 
+from miles.utils.workers.process_supervisor.shutdown import Shutdown
 from miles.utils.workers.process_supervisor.supervised_process import SupervisedProcess
 
 logger = logging.getLogger(__name__)
@@ -32,7 +32,7 @@ class ProcessSupervisor:
         self._termination_grace_period_seconds = termination_grace_period_seconds
 
         self._processes: list[SupervisedProcess] = []
-        self._shutdown: _Shutdown | None = None
+        self._shutdown: Shutdown | None = None
 
     def run(self) -> int:
         with _record_signals(_FORWARDED_SIGNALS) as received_signals:
@@ -102,9 +102,7 @@ class ProcessSupervisor:
         return next((process for process in self._processes if process.is_running and process.pid == pid), None)
 
     def _escalate_if_grace_period_expired(self) -> None:
-        if self._shutdown is None or self._shutdown.sigkill_sent:
-            return
-        if time.monotonic() < self._shutdown.kill_deadline:
+        if self._shutdown is None or not self._shutdown.escalation_due():
             return
 
         self._shutdown.sigkill_sent = True
@@ -113,7 +111,7 @@ class ProcessSupervisor:
         self._signal_all_process_groups(signal.SIGKILL)
 
     def _descendants_still_within_grace_period(self) -> bool:
-        if self._shutdown is None or self._shutdown.sigkill_sent:
+        if self._shutdown is None or not self._shutdown.still_waits_for_descendants():
             return False
 
         surviving = [process for process in self._processes if process.group_exists()]
@@ -131,13 +129,8 @@ class ProcessSupervisor:
         self._signal_all_process_groups(signal.SIGTERM)
 
     def _start_shutdown(self, *, exit_code: int) -> None:
-        if self._shutdown is not None:
-            return
-
-        self._shutdown = _Shutdown(
-            exit_code=exit_code,
-            kill_deadline=time.monotonic() + self._termination_grace_period_seconds,
-        )
+        if self._shutdown is None:
+            self._shutdown = Shutdown(exit_code=exit_code, grace_period_seconds=self._termination_grace_period_seconds)
 
     def _signal_all_process_groups(self, sent_signal: signal.Signals) -> None:
         for process in self._processes:
@@ -167,10 +160,3 @@ def _exit_code_from_wait_status(wait_status: int) -> int:
 
 def _first_failing_exit_code(exit_codes: list[int]) -> int:
     return next((exit_code for exit_code in exit_codes if exit_code != 0), exit_codes[0])
-
-
-@dataclass
-class _Shutdown:
-    exit_code: int
-    kill_deadline: float
-    sigkill_sent: bool = False
