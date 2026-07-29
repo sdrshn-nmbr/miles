@@ -54,54 +54,59 @@ The installed `tbench2_env` must be `>=` the #1012 merge (04d259ea6), same as
 step 2b below; the adapter drops every episode (with a warning) from a server
 that doesn't carry that contract.
 
-### 2b. Alternative: Daytona cloud sandboxes (no Docker host)
+### 2b. Alternative: per-episode cloud sandboxes — Daytona, E2B, or AgentENV
 
-Instead of one shared env server, the adapter can give **every episode its own
-[Daytona](https://www.daytona.io/) cloud sandbox**, built from the task's official
-image plus an env server layer and deleted when the episode ends. Same
-per-task image fidelity as docker mode, with zero resident infrastructure (no
-Docker socket, no shared server to size or babysit, no cross-episode state), at
-the cost of per-episode sandbox creation (~1 min warm; the first episode of each
-task builds its image in ~10 min, cached after that by definition hash).
+Instead of one shared env server, every episode gets its **own cloud
+sandbox** — the task's official image plus an env-server layer, deleted when
+the episode ends. Docker-mode fidelity, zero resident infrastructure; the
+cost is per-episode creation, plus a per-task image/template build on first
+use (cached by the provider after that).
 
-The image recipe lives in [`tb2_sandbox_recipe.py`](tb2_sandbox_recipe.py), its Daytona
-materialization in [`tb2_sandbox_daytona.py`](tb2_sandbox_daytona.py) (this
-directory). The recipe bakes the **installed** `tbench2_env` package — OpenEnv's
-Terminal-Bench-2 environment package, the same one step 2's shared server
-runs — into each task image, and in this mode the adapter scores via the
-standard `evaluate` action, so the install must carry the server-side fixes
-this leg relies on (canonical `tests/test.sh` scoring built into `evaluate`,
-per-task WORKDIR resolved server-side, `TB2_WITHHOLD_TESTS` verifier-asset
-withholding — all upstream since huggingface/OpenEnv#965 + #972; the launcher
-preflights the installed source and fails fast on an older install). Install
-from upstream main (editable: the recipe embeds the package source, which
-needs `pyproject.toml` present next to the package):
+Whichever provider, install `tbench2_env` **editable** — the recipe bakes the
+installed source into each task image, and the install must carry the same
+`>=` #1012 server contract as step 2 (the launcher preflights the installed
+source and fails fast on an older install):
 
 ```bash
 git clone https://github.com/huggingface/OpenEnv.git   # >= the #1012 merge (04d259ea6, the full canonical contract for both modes); pin that sha if you need frozen reward semantics across a long run
 pip install -e OpenEnv/envs/tbench2_env
 ```
 
-Skip step 2 entirely and set:
+Then skip step 2, set `OPENENV_TB2_TASKS_DIR`, and pick a provider.
+
+**Daytona** (the default) — ~1 min warm, ~10 min first build per task:
 
 ```bash
-pip install daytona   # the SDK is imported lazily, not installed with tbench2_env
+pip install daytona
 mkdir -p ~/.config/daytona && echo dtn_... > ~/.config/daytona/api_key   # or export DAYTONA_API_KEY
 export OPENENV_TB2_TASKS_DIR=/workspace/terminal-bench-2   # the checkout from step 1
 python run-openenv-tbench2.py
 ```
 
-Key supply on multi-host clusters (and why only a file *path* is ever
-forwarded) is documented in the `openenv_daytona_agent_function.py` docstring —
-this mode's own agent function, which the launcher selects automatically
-when `OPENENV_TB2_TASKS_DIR` is set.
+Multi-host key supply (why only a file *path* is forwarded) is documented in
+the `openenv_daytona_agent_function.py` docstring.
 
-Infra sanity checks without touching a GPU (both live beside the launcher):
-`scan_golden.py` replays each task's official solution through the full
-sandbox + scoring path (`--logs` captures failure evidence; 82/89 of the TB2
-suite pass, the rest have upstream-broken solutions), and
-`eval_tbench2_via_api.py` runs the identical agentic loop with any
-OpenAI-compatible API standing in for the policy.
+**E2B-compatible** (`OPENENV_SANDBOX_BACKEND=e2b`; `agentenv` is an accepted
+alias) — one template per task, warm-started per episode. The endpoint
+defaults to E2B Cloud; for a self-hosted
+[AgentENV](https://github.com/kvcache-ai/AgentENV) deployment follow the
+[AgentENV recipe](../agentenv/README.md):
+
+```bash
+pip install e2b
+export E2B_API_KEY=e2b_...     # or E2B_API_KEY_FILE (default ~/.config/e2b/api_key)
+export OPENENV_TB2_TASKS_DIR=/workspace/terminal-bench-2
+OPENENV_SANDBOX_BACKEND=e2b python run-openenv-tbench2.py
+```
+
+Pre-bake templates so the first episodes don't pay the builds:
+`python tb2_sandbox_e2b.py --tasks-dir /workspace/terminal-bench-2 --all`.
+
+Sanity checks without a GPU (they respect `OPENENV_SANDBOX_BACKEND`):
+[`scan_golden.py`](scan_golden.py) replays official solutions through the
+full sandbox + scoring path (82/89 pass; the rest have upstream-broken
+solutions); [`eval_tbench2_via_api.py`](eval_tbench2_via_api.py) runs the
+same agentic loop with any OpenAI-compatible API as the policy.
 
 ## 3. Launch training
 
@@ -118,8 +123,12 @@ Common overrides:
 | `--num-rollout` | (launcher) | Number of GRPO steps |
 | `OPENENV_MAX_TURNS` | `30` | Max agent turns per episode |
 | `OPENENV_MAX_ROLLOUT_TIME_SECONDS` | `3600` | Per-episode wall-clock cap; a straggler that exceeds it is terminated and scored 0 |
-| `OPENENV_TB2_TASKS_DIR` + Daytona key | off | Daytona sandbox mode (section 2b); overrides `--openenv-env-url`. Key: `DAYTONA_API_KEY` in the env, else a key file (`~/.config/daytona/api_key`; `DAYTONA_API_KEY_FILE` overrides) |
+| `OPENENV_TB2_TASKS_DIR` + Daytona key | off | per-episode sandbox mode (section 2b); overrides `--openenv-env-url`. Key: `DAYTONA_API_KEY` in the env, else a key file (`~/.config/daytona/api_key`; `DAYTONA_API_KEY_FILE` overrides) |
+| `OPENENV_SANDBOX_BACKEND` | `daytona` when `OPENENV_TB2_TASKS_DIR` is set | Per-episode sandbox provider: `daytona`, `e2b`, or `agentenv` (alias for `e2b`; section 2b) |
+| `E2B_API_KEY` / `E2B_API_KEY_FILE` | — / `~/.config/e2b/api_key` | E2B key supply, same file-path-forwarding contract as Daytona's |
+| `E2B_API_URL`, `E2B_SANDBOX_URL` | E2B Cloud | Endpoint overrides — point both at a self-hosted AgentENV gateway |
 | `OPENENV_DAYTONA_CREATE_CONCURRENCY` | `4` | Max in-flight sandbox creates (Daytona rate-limits creation) |
+| `OPENENV_E2B_CREATE_CONCURRENCY` | `4` | Same cap for the e2b leg; `OPENENV_E2B_THROTTLE_PATTERNS` extends which provider errors count as retryable capacity limits |
 | `--dump-details <dir>` | off | Dump per-episode tokens/logprobs/masks/reward for inspection |
 | `WANDB_KEY`, `--wandb-project`, `--wandb-team` | — | W&B logging |
 
