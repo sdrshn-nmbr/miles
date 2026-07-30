@@ -7,8 +7,8 @@ import signal
 from tests.fast.utils.workers.process_supervisor.utils import CHILD_PID, _failure, _fake_context, _run_result
 from torch.distributed.elastic.multiprocessing.api import SignalException
 
-import miles.utils.workers.process_supervisor.supervisor as supervisor_module
-from miles.utils.workers.process_supervisor.supervisor import (
+import miles.utils.workers.process_supervisor as supervisor_module
+from miles.utils.workers.process_supervisor import (
     _SIGNALS_TO_HANDLE_ENV_VAR,
     SUBPROCESS_INDEX_ENV_VAR,
     supervise,

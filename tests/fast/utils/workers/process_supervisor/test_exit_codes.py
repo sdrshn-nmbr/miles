@@ -5,7 +5,7 @@ import signal
 import pytest
 from tests.fast.utils.workers.process_supervisor.utils import _failure, _run_result
 
-from miles.utils.workers.process_supervisor.supervisor import _exit_code_from_result, _exit_code_from_wait_result
+from miles.utils.workers.process_supervisor import _exit_code_from_result, _exit_code_from_wait_result
 
 
 class TestExitCodeFromWaitResult:

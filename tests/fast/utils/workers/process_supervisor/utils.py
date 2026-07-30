@@ -12,7 +12,7 @@ from pathlib import Path
 from torch.distributed.elastic.multiprocessing.api import RunProcsResult
 from torch.distributed.elastic.multiprocessing.errors import ProcessFailure
 
-import miles.utils.workers.process_supervisor.cli as cli_module
+import miles.utils.workers.process_supervisor as cli_module
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
 CHILD_SCRIPT = Path(__file__).resolve().with_name("process_supervisor_child.py")

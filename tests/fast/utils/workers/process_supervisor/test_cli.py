@@ -10,8 +10,8 @@ from tests.fast.utils.workers.process_supervisor.utils import (
     _record_supervisor,
 )
 
-from miles.utils.workers.process_supervisor.cli import main
-from miles.utils.workers.process_supervisor.supervisor import supervise
+from miles.utils.workers.process_supervisor import main
+from miles.utils.workers.process_supervisor import supervise
 
 
 @pytest.mark.usefixtures("unconfigured_root_logging")
