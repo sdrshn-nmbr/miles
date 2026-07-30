@@ -57,7 +57,7 @@ def _parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="python -m miles.utils.workers.process_supervisor",
+        prog=f"python -m {__spec__.name}" if __spec__ is not None else None,
         description=(
             "Run several copies of one command as the PID 1 of a container and tie their lifetimes together. "
             f"Every copy runs in its own session and gets {SUBPROCESS_INDEX_ENV_VAR} set to its index. "
