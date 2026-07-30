@@ -5,7 +5,11 @@ import os
 import pytest
 
 import miles.utils.workers.process_supervisor.subprocess_entrypoint as subprocess_entrypoint_module
-from miles.utils.workers.process_supervisor.subprocess_entrypoint import main
+from miles.utils.workers.process_supervisor.subprocess_entrypoint import (
+    SIGNALS_TO_HANDLE_ENV_VAR,
+    STASHED_SIGNALS_ENV_VAR,
+    main,
+)
 
 SUPERVISOR_PID = 4242
 
@@ -61,6 +65,51 @@ class TestSubprocessEntrypoint:
         main()
 
         assert execed == [("sleep", ["sleep", "1"])]
+
+
+class TestSignalsEnvironmentRestoration:
+    def test_the_original_value_is_restored_before_the_exec(self, monkeypatch):
+        """The pinned handler list is supervisor configuration and must not leak into the command."""
+        _armed_without_a_kernel(monkeypatch)
+        _recorded_exec(monkeypatch)
+        monkeypatch.setenv(SIGNALS_TO_HANDLE_ENV_VAR, "SIGTERM,SIGINT")
+        monkeypatch.setenv(STASHED_SIGNALS_ENV_VAR, "SIGHUP")
+
+        main([str(SUPERVISOR_PID), "sleep", "1"])
+
+        assert os.environ[SIGNALS_TO_HANDLE_ENV_VAR] == "SIGHUP"
+
+    def test_a_variable_the_pod_never_set_is_removed_again(self, monkeypatch):
+        """An empty stash means the pod had no opinion, so the command must not see ours either."""
+        _armed_without_a_kernel(monkeypatch)
+        _recorded_exec(monkeypatch)
+        monkeypatch.setenv(SIGNALS_TO_HANDLE_ENV_VAR, "SIGTERM,SIGINT")
+        monkeypatch.setenv(STASHED_SIGNALS_ENV_VAR, "")
+
+        main([str(SUPERVISOR_PID), "sleep", "1"])
+
+        assert SIGNALS_TO_HANDLE_ENV_VAR not in os.environ
+
+    def test_the_stash_itself_does_not_leak_into_the_command(self, monkeypatch):
+        """The stash is a private channel between supervisor and shim, gone before the exec."""
+        _armed_without_a_kernel(monkeypatch)
+        _recorded_exec(monkeypatch)
+        monkeypatch.setenv(STASHED_SIGNALS_ENV_VAR, "SIGHUP")
+
+        main([str(SUPERVISOR_PID), "sleep", "1"])
+
+        assert STASHED_SIGNALS_ENV_VAR not in os.environ
+
+    def test_a_missing_stash_leaves_the_environment_alone(self, monkeypatch):
+        """Run by hand outside the supervisor, the shim must not strip user configuration."""
+        _armed_without_a_kernel(monkeypatch)
+        _recorded_exec(monkeypatch)
+        monkeypatch.delenv(STASHED_SIGNALS_ENV_VAR, raising=False)
+        monkeypatch.setenv(SIGNALS_TO_HANDLE_ENV_VAR, "SIGHUP")
+
+        main([str(SUPERVISOR_PID), "sleep", "1"])
+
+        assert os.environ[SIGNALS_TO_HANDLE_ENV_VAR] == "SIGHUP"
 
 
 def _armed_without_a_kernel(monkeypatch) -> None:

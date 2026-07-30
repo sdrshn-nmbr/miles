@@ -16,11 +16,11 @@ from torch.distributed.elastic.multiprocessing.api import SignalException
 
 import miles.utils.workers.process_supervisor.subprocess_entrypoint as subprocess_entrypoint
 import miles.utils.workers.process_supervisor.supervisor as supervisor_module
-from miles.utils.workers.process_supervisor.supervisor import (
-    _SIGNALS_TO_HANDLE_ENV_VAR,
-    SUBPROCESS_INDEX_ENV_VAR,
-    ProcessSupervisor,
+from miles.utils.workers.process_supervisor.subprocess_entrypoint import (
+    SIGNALS_TO_HANDLE_ENV_VAR,
+    STASHED_SIGNALS_ENV_VAR,
 )
+from miles.utils.workers.process_supervisor.supervisor import SUBPROCESS_INDEX_ENV_VAR, ProcessSupervisor
 
 OTHER_CHILD_PID = CHILD_PID + 1
 
@@ -32,11 +32,8 @@ class TestSpawning:
 
         _supervisor(num_subprocesses=3)._spawn_all()
 
-        assert started[0]["envs"] == {
-            0: {SUBPROCESS_INDEX_ENV_VAR: "0"},
-            1: {SUBPROCESS_INDEX_ENV_VAR: "1"},
-            2: {SUBPROCESS_INDEX_ENV_VAR: "2"},
-        }
+        indices = {index: env[SUBPROCESS_INDEX_ENV_VAR] for index, env in started[0]["envs"].items()}
+        assert indices == {0: "0", 1: "1", 2: "2"}
 
     def test_the_supervised_command_runs_behind_the_parent_death_signal_shim(self, monkeypatch):
         """The shim arms the kernel fate-share and only then becomes the supervised command."""
@@ -63,18 +60,37 @@ class TestSpawning:
     def test_the_signals_torchelastic_handles_are_pinned(self, monkeypatch):
         """An inherited value for this variable would silently disable the whole shutdown path."""
         _record_start_processes(monkeypatch)
-        monkeypatch.setenv(_SIGNALS_TO_HANDLE_ENV_VAR, "SIGHUP")
+        monkeypatch.setenv(SIGNALS_TO_HANDLE_ENV_VAR, "SIGHUP")
 
         _supervisor()._spawn_all()
 
-        assert os.environ[_SIGNALS_TO_HANDLE_ENV_VAR] == "SIGTERM,SIGINT"
+        assert os.environ[SIGNALS_TO_HANDLE_ENV_VAR] == "SIGTERM,SIGINT"
+
+    def test_the_inherited_signals_value_is_stashed_for_every_subprocess(self, monkeypatch):
+        """The pinned value is supervisor configuration; the command gets its own environment back."""
+        started = _record_start_processes(monkeypatch)
+        monkeypatch.setenv(SIGNALS_TO_HANDLE_ENV_VAR, "SIGHUP")
+
+        _supervisor(num_subprocesses=2)._spawn_all()
+
+        stashes = {index: env[STASHED_SIGNALS_ENV_VAR] for index, env in started[0]["envs"].items()}
+        assert stashes == {0: "SIGHUP", 1: "SIGHUP"}
+
+    def test_an_absent_signals_variable_is_stashed_as_empty(self, monkeypatch):
+        """An empty stash tells the shim to remove the variable rather than keep our pinned value."""
+        started = _record_start_processes(monkeypatch)
+        monkeypatch.delenv(SIGNALS_TO_HANDLE_ENV_VAR, raising=False)
+
+        _supervisor()._spawn_all()
+
+        assert started[0]["envs"][0][STASHED_SIGNALS_ENV_VAR] == ""
 
     def test_each_spawned_subprocess_is_logged_under_its_own_index(self, monkeypatch, caplog):
         """An operator maps a rank to a pid using this line and nothing else."""
-        _record_start_processes(monkeypatch)
+        context = _fake_context(num_subprocesses=2, wait_outcome=_run_result())
 
         with caplog.at_level(logging.INFO, logger=supervisor_module.__name__):
-            _supervisor(num_subprocesses=2)._spawn_all()
+            _run(monkeypatch, context=context, num_subprocesses=2)
 
         assert f"Spawned subprocess index=0 pid={CHILD_PID}" in caplog.text
         assert f"Spawned subprocess index=1 pid={OTHER_CHILD_PID}" in caplog.text

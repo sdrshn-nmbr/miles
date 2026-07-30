@@ -55,7 +55,7 @@ def main() -> int:
 
     if mode == MODE_IGNORE_SIGTERM:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    if mode == MODE_RECORD_SIGNAL:
+    if mode == MODE_RECORD_SIGNAL or args.record_signal:
         recorder = _make_signal_recorder(report_dir=report_dir, index=index)
         signal.signal(signal.SIGTERM, recorder)
         signal.signal(signal.SIGINT, recorder)
@@ -87,6 +87,7 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=[MODE_SLEEP, MODE_EXIT, MODE_SUICIDE, MODE_IGNORE_SIGTERM, MODE_RECORD_SIGNAL],
     )
     parser.add_argument("--only-index", default=None)
+    parser.add_argument("--record-signal", action="store_true")
     parser.add_argument("--spawn-grandchild", action="store_true")
     parser.add_argument("--stubborn-grandchild", action="store_true")
     parser.add_argument("--exit-code", type=int, default=0)

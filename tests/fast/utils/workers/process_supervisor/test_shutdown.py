@@ -22,12 +22,28 @@ class TestSubprocessExit:
         """The exit code of the rank that dies is what the container exits with."""
         run = launch_supervisor(
             num_subprocesses=3,
-            child_args=["--mode", "exit", "--only-index", "1", "--exit-code", "7", "--wait-for-reports", "3"],
+            child_args=[
+                "--mode",
+                "exit",
+                "--only-index",
+                "1",
+                "--exit-code",
+                "7",
+                "--record-signal",
+                "--wait-for-reports",
+                "3",
+            ],
         )
         reports = run.wait_for_children(3)
 
         assert run.wait_for_exit() == 7
         assert _modes(reports) == {"0": "sleep", "1": "exit", "2": "sleep"}
+        wait_until(
+            lambda: {path.name for path in run.report_dir.glob("signal-*")} >= {"signal-0", "signal-2"},
+            message="the survivors to record the forwarded SIGTERM",
+        )
+        assert int((run.report_dir / "signal-0").read_text()) == signal.SIGTERM
+        assert int((run.report_dir / "signal-2").read_text()) == signal.SIGTERM
         for index, report in reports.items():
             wait_until(lambda pid=report["pid"]: not is_alive(pid), message=f"subprocess {index} to be killed")
 
@@ -40,7 +56,7 @@ class TestSubprocessExit:
         reports = run.wait_for_children(2)
         wait_until(lambda: not is_alive(reports["0"]["pid"]), message="the exiting subprocess to be gone")
 
-        time.sleep(0.5)
+        time.sleep(2.5)
 
         assert run.process.poll() is None
         assert is_alive(reports["1"]["pid"])
