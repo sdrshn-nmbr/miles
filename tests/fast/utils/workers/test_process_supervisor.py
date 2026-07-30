@@ -1,16 +1,59 @@
 from __future__ import annotations
 
+import argparse
+import contextlib
 import inspect
+import json
+import logging
+import os
+import signal
+import subprocess
 import sys
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import FrameType
 
 import pytest
-from tests.fast.utils.workers.process_supervisor.utils import (
-    DOCUMENTED_DEFAULT_GRACE_PERIOD_SECONDS,
-    RECORDED_SUPERVISOR_EXIT_CODE,
-    _record_supervisor,
+from torch.distributed.elastic.multiprocessing.api import RunProcsResult, SignalException
+from torch.distributed.elastic.multiprocessing.errors import ProcessFailure
+
+import miles.utils.workers.process_supervisor as supervisor_module
+from miles.utils.workers.process_supervisor import (
+    _DEFAULT_TERMINATION_GRACE_PERIOD_SECONDS,
+    _SIGNALS_TO_HANDLE_ENV_VAR,
+    SUBPROCESS_INDEX_ENV_VAR,
+    _exit_code_from_result,
+    _exit_code_from_wait_result,
+    main,
+    supervise,
 )
 
-from miles.utils.workers.process_supervisor import main, supervise
+REPO_ROOT = Path(__file__).resolve().parents[4]
+CHILD_SCRIPT = Path(__file__).resolve()
+SUPERVISOR_EXIT_TIMEOUT_SECONDS = 30.0
+SUPERVISOR_SHUTDOWN_TIMEOUT_SECONDS = 10.0
+GRACE_PERIOD_SECONDS = 0.5
+GRACE_PERIOD_UPPER_BOUND_SLACK_SECONDS = 10.0
+DOCUMENTED_SUBPROCESS_INDEX_ENV_VAR = "MILES_SUPERVISOR_SUBPROCESS_INDEX"
+DOCUMENTED_DEFAULT_GRACE_PERIOD_SECONDS = 30.0
+CHILD_PID = 4002
+OTHER_CHILD_PID = CHILD_PID + 1
+RECORDED_SUPERVISOR_EXIT_CODE = 17
+
+ENV_MARKER_VAR = "MILES_TEST_ENV_MARKER"
+STDOUT_MARKER = "child-stdout-"
+STDERR_MARKER = "child-stderr-"
+
+MODE_SLEEP = "sleep"
+MODE_EXIT = "exit"
+MODE_SUICIDE = "suicide"
+MODE_IGNORE_SIGTERM = "ignore-sigterm"
+MODE_RECORD_SIGNAL = "record-signal"
+
+REPORT_WAIT_TIMEOUT_SECONDS = 30.0
+_GRANDCHILD = "import sys, time\nopen(sys.argv[1], 'w').close()\nwhile True: time.sleep(3600)"
 
 
 @pytest.mark.usefixtures("unconfigured_root_logging")
@@ -126,14 +169,6 @@ class TestMain:
         parameters = inspect.signature(supervise).parameters
 
         assert parameters["termination_grace_period_seconds"].default == DOCUMENTED_DEFAULT_GRACE_PERIOD_SECONDS
-from __future__ import annotations
-
-import signal
-
-import pytest
-from tests.fast.utils.workers.process_supervisor.utils import _failure, _run_result
-
-from miles.utils.workers.process_supervisor import _exit_code_from_result, _exit_code_from_wait_result
 
 
 class TestExitCodeFromWaitResult:
@@ -185,19 +220,6 @@ class TestExitCodeFromResult:
         """Exit code 255 must not be masked down into the low seven bits."""
         failures = {0: _failure(exitcode=255, timestamp=10)}
         assert _exit_code_from_result(_run_result(failures)) == 255
-from __future__ import annotations
-
-import logging
-import os
-import signal
-
-from tests.fast.utils.workers.process_supervisor.utils import CHILD_PID, _failure, _fake_context, _run_result
-from torch.distributed.elastic.multiprocessing.api import SignalException
-
-import miles.utils.workers.process_supervisor as supervisor_module
-from miles.utils.workers.process_supervisor import _SIGNALS_TO_HANDLE_ENV_VAR, SUBPROCESS_INDEX_ENV_VAR, supervise
-
-OTHER_CHILD_PID = CHILD_PID + 1
 
 
 class TestSpawning:
@@ -336,9 +358,6 @@ def _record_start_processes(monkeypatch) -> list[dict]:
 
     monkeypatch.setattr(supervisor_module, "start_processes", start_processes)
     return started
-from __future__ import annotations
-
-from tests.fast.utils.workers.process_supervisor.utils import _modes
 
 
 class TestHappyPath:
@@ -354,30 +373,6 @@ class TestHappyPath:
         assert run.wait_for_exit() == 0
         assert sorted(reports) == ["0", "1", "2"]
         assert _modes(reports) == {"0": "exit", "1": "exit", "2": "exit"}
-from __future__ import annotations
-
-import logging
-import time
-
-from tests.fast.utils.workers.process_supervisor.process_supervisor_child import (
-    ENV_MARKER_VAR,
-    STDERR_MARKER,
-    STDOUT_MARKER,
-)
-from tests.fast.utils.workers.process_supervisor.utils import (
-    DOCUMENTED_DEFAULT_GRACE_PERIOD_SECONDS,
-    DOCUMENTED_SUBPROCESS_INDEX_ENV_VAR,
-    REPO_ROOT,
-    SUPERVISOR_EXIT_TIMEOUT_SECONDS,
-    _marker_indices,
-    _record_supervisor,
-)
-
-from miles.utils.workers.process_supervisor import (
-    _DEFAULT_TERMINATION_GRACE_PERIOD_SECONDS,
-    SUBPROCESS_INDEX_ENV_VAR,
-    main,
-)
 
 
 class TestSubprocessLaunching:
@@ -474,23 +469,9 @@ class TestSubprocessLaunching:
 
         assert [kwargs["level"] for kwargs in configured] == [logging.INFO]
         assert all(part in configured[0]["format"] for part in ("%(asctime)s", "process_supervisor", "%(levelname)s"))
-from __future__ import annotations
-
-import os
-import signal
-import time
-
-from tests.fast.utils.workers.process_supervisor.utils import (
-    GRACE_PERIOD_SECONDS,
-    GRACE_PERIOD_UPPER_BOUND_SLACK_SECONDS,
-    _modes,
-    _recorded_signals,
-    is_alive,
-    wait_until,
-)
 
 
-class TestSubprocessExit:
+class TestSupervisedSubprocessExit:
     def test_propagates_the_exit_code_of_the_one_subprocess_that_exits(self, launch_supervisor):
         """The exit code of the rank that dies is what the container exits with."""
         run = launch_supervisor(
@@ -595,27 +576,6 @@ class TestSignalHandling:
         assert GRACE_PERIOD_SECONDS <= elapsed <= GRACE_PERIOD_SECONDS + GRACE_PERIOD_UPPER_BOUND_SLACK_SECONDS
         for index, report in reports.items():
             wait_until(lambda pid=report["pid"]: not is_alive(pid), message=f"subprocess {index} to be killed")
-from __future__ import annotations
-
-import contextlib
-import logging
-import signal
-import subprocess
-import sys
-from collections.abc import Callable, Iterator
-from pathlib import Path
-
-import pytest
-from tests.fast.utils.workers.process_supervisor.utils import (
-    CHILD_SCRIPT,
-    REPO_ROOT,
-    SUPERVISOR_EXIT_TIMEOUT_SECONDS,
-    SUPERVISOR_SHUTDOWN_TIMEOUT_SECONDS,
-    SupervisorRun,
-    _repo_environment,
-    kill_process,
-    signal_process_group,
-)
 
 
 @pytest.fixture
@@ -676,32 +636,6 @@ def launch_supervisor(tmp_path: Path) -> Iterator[Callable[..., SupervisorRun]]:
 @pytest.fixture
 def unconfigured_root_logging(monkeypatch) -> None:
     monkeypatch.setattr(logging, "basicConfig", lambda **kwargs: None)
-from __future__ import annotations
-
-import json
-import os
-import signal
-import subprocess
-import time
-from collections.abc import Callable
-from dataclasses import dataclass, field
-from pathlib import Path
-
-from torch.distributed.elastic.multiprocessing.api import RunProcsResult
-from torch.distributed.elastic.multiprocessing.errors import ProcessFailure
-
-import miles.utils.workers.process_supervisor as cli_module
-
-REPO_ROOT = Path(__file__).resolve().parents[5]
-CHILD_SCRIPT = Path(__file__).resolve().with_name("process_supervisor_child.py")
-SUPERVISOR_EXIT_TIMEOUT_SECONDS = 30.0
-SUPERVISOR_SHUTDOWN_TIMEOUT_SECONDS = 10.0
-GRACE_PERIOD_SECONDS = 0.5
-GRACE_PERIOD_UPPER_BOUND_SLACK_SECONDS = 10.0
-DOCUMENTED_SUBPROCESS_INDEX_ENV_VAR = "MILES_SUPERVISOR_SUBPROCESS_INDEX"
-DOCUMENTED_DEFAULT_GRACE_PERIOD_SECONDS = 30.0
-CHILD_PID = 4002
-RECORDED_SUPERVISOR_EXIT_CODE = 17
 
 
 @dataclass
@@ -807,7 +741,7 @@ def _record_supervisor(monkeypatch) -> list[dict]:
         created.append(kwargs)
         return RECORDED_SUPERVISOR_EXIT_CODE
 
-    monkeypatch.setattr(cli_module, "supervise", supervise)
+    monkeypatch.setattr(supervisor_module, "supervise", supervise)
     return created
 
 
@@ -844,36 +778,9 @@ class _FakeContext:
 
     def close(self, death_sig: signal.Signals | None = None, timeout: float = 30) -> None:
         self.close_calls.append((death_sig, timeout))
-from __future__ import annotations
-
-import argparse
-import json
-import os
-import signal
-import subprocess
-import sys
-import time
-from collections.abc import Callable
-from pathlib import Path
-from types import FrameType
-
-from miles.utils.workers.process_supervisor import SUBPROCESS_INDEX_ENV_VAR
-
-ENV_MARKER_VAR = "MILES_TEST_ENV_MARKER"
-STDOUT_MARKER = "child-stdout-"
-STDERR_MARKER = "child-stderr-"
-
-MODE_SLEEP = "sleep"
-MODE_EXIT = "exit"
-MODE_SUICIDE = "suicide"
-MODE_IGNORE_SIGTERM = "ignore-sigterm"
-MODE_RECORD_SIGNAL = "record-signal"
-
-REPORT_WAIT_TIMEOUT_SECONDS = 30.0
-_GRANDCHILD = "import sys, time\nopen(sys.argv[1], 'w').close()\nwhile True: time.sleep(3600)"
 
 
-def main() -> int:
+def _child_main() -> int:
     args = _build_parser().parse_args()
     report_dir = Path(args.report_dir)
     index = os.environ.get(SUBPROCESS_INDEX_ENV_VAR, "missing")
@@ -981,4 +888,4 @@ def _sleep_forever() -> None:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_child_main())
