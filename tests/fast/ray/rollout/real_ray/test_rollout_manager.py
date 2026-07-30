@@ -1,4 +1,4 @@
-"""``RolloutManager`` cell dispatch + ``EnginesAndLock`` flow driven through
+"""``RolloutManager`` cell dispatch + ``UpdatableEngines`` flow driven through
 the production ``RolloutManager`` class.
 
 We instantiate ``RolloutManager.__ray_actor_class__`` directly (the raw Python
@@ -147,14 +147,14 @@ class TestRolloutManagerInit:
     ):
         """End-to-end smoke: production ``__init__`` + ``start_rollout_servers``
         runs against MockSGLangEngine; resulting engines are reachable as Ray
-        actor handles via the public ``get_updatable_engines_and_lock``."""
+        actor handles via the public ``get_updatable_engines``."""
         args = _make_test_args(tmp_path, models=[("actor", True)])
         pg = placement_group_factory(2)
 
         manager = _make_manager(args, pg)
-        eal = await manager.get_updatable_engines_and_lock()
-        assert len(eal.rollout_engines) == 2
-        for h in eal.rollout_engines:
+        updatable = await manager.get_updatable_engines()
+        assert len(updatable.rollout_engines) == 2
+        for h in updatable.rollout_engines:
             assert isinstance(h, ray.actor.ActorHandle)
             assert ray.get(h.health_generate.remote(timeout=1.0)) is True
 
@@ -173,8 +173,8 @@ class TestStartStopCell:
         pg = placement_group_factory(2)
 
         manager = _make_manager(args, pg)
-        eal = await manager.get_updatable_engines_and_lock()
-        actor0, actor1 = eal.rollout_engines
+        updatable = await manager.get_updatable_engines()
+        actor0, actor1 = updatable.rollout_engines
 
         await manager.stop_cell(0)
 
@@ -194,14 +194,14 @@ class TestStartStopCell:
         pg = placement_group_factory(2)
 
         manager = _make_manager(args, pg)
-        eal_before = await manager.get_updatable_engines_and_lock()
-        actor0_before = eal_before.rollout_engines[0]
+        updatable_before = await manager.get_updatable_engines()
+        actor0_before = updatable_before.rollout_engines[0]
 
         await manager.stop_cell(0)
         await manager.start_cell(0)
 
-        eal_after = await manager.get_updatable_engines_and_lock()
-        actor0_after = eal_after.rollout_engines[0]
+        updatable_after = await manager.get_updatable_engines()
+        actor0_after = updatable_after.rollout_engines[0]
 
         assert actor0_after is not actor0_before, "start_cell must produce a fresh actor"
         assert ray.get(actor0_after.health_generate.remote(timeout=1.0)) is True
@@ -219,8 +219,8 @@ class TestStartStopCell:
         pg = placement_group_factory(2)
 
         manager = _make_manager(args, pg)
-        eal = await manager.get_updatable_engines_and_lock()
-        actor0, actor1 = eal.rollout_engines
+        updatable = await manager.get_updatable_engines()
+        actor0, actor1 = updatable.rollout_engines
 
         await manager.stop_cell(1)
 
@@ -240,7 +240,7 @@ class TestStartStopCell:
         pg = placement_group_factory(2)
 
         manager = _make_manager(args, pg)
-        await manager.get_updatable_engines_and_lock()  # ensure engines are alive
+        await manager.get_updatable_engines()  # ensure engines are alive
 
         await manager.stop_cell(0)
         await manager.stop_cell(0)  # must not raise
@@ -276,7 +276,7 @@ class TestCellDispatchAcrossModels:
 
 
 @pytest.mark.asyncio
-class TestGetUpdatableEnginesAndLock:
+class TestGetUpdatableEngines:
     async def test_returns_only_updatable_servers_engines_in_multi_model_setup(
         self,
         ray_local_mode,
@@ -285,16 +285,16 @@ class TestGetUpdatableEnginesAndLock:
         patch_low_level,
     ):
         """With actor (update_weights=True) + ref (update_weights=False), the
-        returned EnginesAndLock contains the actor's engines only."""
+        returned UpdatableEngines contains the actor's engines only."""
         args = _make_test_args(tmp_path, models=[("actor", True), ("ref", False)])
         pg = placement_group_factory(4)
 
         manager = _make_manager(args, pg)
-        eal = await manager.get_updatable_engines_and_lock()
-        assert len(eal.rollout_engines) == 2  # actor's 2, not ref's 2
-        assert eal.engine_gpu_counts == [1, 1]
-        assert all(isinstance(h, ray.actor.ActorHandle) for h in eal.rollout_engines)
-        assert ray.get(eal.rollout_engines[0].health_generate.remote(timeout=1.0)) is True
+        updatable = await manager.get_updatable_engines()
+        assert len(updatable.rollout_engines) == 2  # actor's 2, not ref's 2
+        assert updatable.engine_gpu_counts == [1, 1]
+        assert all(isinstance(h, ray.actor.ActorHandle) for h in updatable.rollout_engines)
+        assert ray.get(updatable.rollout_engines[0].health_generate.remote(timeout=1.0)) is True
 
     async def test_returns_empty_when_no_updatable_model(
         self,
@@ -304,17 +304,15 @@ class TestGetUpdatableEnginesAndLock:
         patch_low_level,
     ):
         """If every model has ``update_weights=False`` (e.g. inference-only
-        deployment), the returned EnginesAndLock has empty engines list and
-        the lock handle is still present (callers always need a lock)."""
+        deployment), the returned UpdatableEngines has an empty engines list."""
         args = _make_test_args(tmp_path, models=[("ref", False)])
         pg = placement_group_factory(2)
 
         manager = _make_manager(args, pg)
-        eal = await manager.get_updatable_engines_and_lock()
-        assert eal.rollout_engines == []
-        assert eal.engine_gpu_counts == []
-        assert eal.has_new_engines is False
-        assert eal.rollout_engine_lock is not None
+        updatable = await manager.get_updatable_engines()
+        assert updatable.rollout_engines == []
+        assert updatable.engine_gpu_counts == []
+        assert updatable.has_new_engines is False
 
     async def test_has_new_engines_flag_lifecycle(
         self,
@@ -330,17 +328,17 @@ class TestGetUpdatableEnginesAndLock:
         pg = placement_group_factory(2)
 
         manager = _make_manager(args, pg)
-        eal_init = await manager.get_updatable_engines_and_lock()
-        assert eal_init.has_new_engines is True
+        updatable_init = await manager.get_updatable_engines()
+        assert updatable_init.has_new_engines is True
 
         manager.clear_updatable_has_new_engines()
-        eal_cleared = await manager.get_updatable_engines_and_lock()
-        assert eal_cleared.has_new_engines is False
+        updatable_cleared = await manager.get_updatable_engines()
+        assert updatable_cleared.has_new_engines is False
 
         await manager.stop_cell(0)
         await manager.start_cell(0)
-        eal_recovered = await manager.get_updatable_engines_and_lock()
-        assert eal_recovered.has_new_engines is True
+        updatable_recovered = await manager.get_updatable_engines()
+        assert updatable_recovered.has_new_engines is True
 
     async def test_clear_does_not_affect_non_updatable_server(
         self,
@@ -377,7 +375,7 @@ class TestGetUpdatableEnginesAndLock:
 
         manager = _make_manager(args, pg)
         with pytest.raises(ValueError, match="Multiple servers"):
-            await manager.get_updatable_engines_and_lock()
+            await manager.get_updatable_engines()
 
 
 @pytest.mark.asyncio
@@ -396,7 +394,7 @@ class TestCheckWeights:
         pg = placement_group_factory(4)
 
         manager = _make_manager(args, pg)
-        await manager.get_updatable_engines_and_lock()  # wait for engines to be alive
+        await manager.get_updatable_engines()  # wait for engines to be alive
 
         results = await manager.check_weights(action="pre_update")
 
@@ -435,8 +433,8 @@ class TestRecoverUpdatableEngines:
         pg = placement_group_factory(2)
 
         manager = _make_manager(args, pg)
-        eal_before = await manager.get_updatable_engines_and_lock()
-        actor0_before = eal_before.rollout_engines[0]
+        updatable_before = await manager.get_updatable_engines()
+        actor0_before = updatable_before.rollout_engines[0]
 
         # Kill engine 0 directly + mark stopped (simulates a fault before any
         # rollout). recover_updatable_engines must not bring it back yet.
@@ -461,8 +459,8 @@ class TestRecoverUpdatableEngines:
         pg = placement_group_factory(2)
 
         manager = _make_manager(args, pg)
-        eal_before = await manager.get_updatable_engines_and_lock()
-        actor0_before = eal_before.rollout_engines[0]
+        updatable_before = await manager.get_updatable_engines()
+        actor0_before = updatable_before.rollout_engines[0]
 
         ray.kill(actor0_before)
         manager.servers["actor"].server_groups[0].all_engines[0].mark_stopped()

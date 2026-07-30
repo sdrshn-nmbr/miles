@@ -1,7 +1,7 @@
 import socket
-import time
 from argparse import Namespace
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 
 import ray
 import torch
@@ -11,6 +11,7 @@ from ray.actor import ActorHandle
 from tqdm import tqdm
 
 from miles.backends.training_utils.parallel import get_parallel_state
+from miles.utils.distributed_lock import create_world_ticket_lock
 from miles.utils.distributed_utils import init_process_group
 
 from miles.utils.lora import LORA_ADAPTER_NAME
@@ -45,6 +46,11 @@ class UpdateWeightFromDistributed(DistBucketedWeightUpdateMixin):
         self._model_update_groups = None
         self.rollout_engines: Sequence[ActorHandle] | None = None
         self._connection_stale: bool = False
+        self._engine_lock: AbstractContextManager = (
+            create_world_ticket_lock(prefix="miles/weight_update", participates=self._is_source)
+            if get_parallel_state().pp.size > 1
+            else nullcontext()
+        )
         self._init_lora(
             args=args,
             model=model,
@@ -63,7 +69,6 @@ class UpdateWeightFromDistributed(DistBucketedWeightUpdateMixin):
     def connect_rollout_engines(
         self,
         rollout_engines: Sequence[ActorHandle],
-        rollout_engine_lock: ActorHandle,
         engine_gpu_counts: Sequence[int] | None = None,
         engine_gpu_offsets: Sequence[int] | None = None,
     ) -> None:
@@ -72,7 +77,6 @@ class UpdateWeightFromDistributed(DistBucketedWeightUpdateMixin):
         """
         self.rollout_engines = rollout_engines
         self._connection_stale = False
-        self.rollout_engine_lock = rollout_engine_lock
         self._engine_gpu_counts = engine_gpu_counts
 
         # For TP:
@@ -106,19 +110,16 @@ class UpdateWeightFromDistributed(DistBucketedWeightUpdateMixin):
         self, converted_named_tensors: list[tuple[str, torch.Tensor]], pbar: tqdm | None = None
     ) -> None:
         """Lock → broadcast → clear → unlock. Lock prevents NCCL deadlock."""
-        # lock the rollout engines to prevent dead lock on broadcast.
-        while not ray.get(self.rollout_engine_lock.acquire.remote()):
-            time.sleep(0.1)
-        refs = update_weights_from_distributed(
-            self._group_name,
-            self._model_update_groups,
-            self.weight_version,
-            self.rollout_engines,
-            converted_named_tensors,
-        )
-        ray.get(refs)
-        converted_named_tensors.clear()
-        ray.get(self.rollout_engine_lock.release.remote())
+        with self._engine_lock:
+            refs = update_weights_from_distributed(
+                self._group_name,
+                self._model_update_groups,
+                self.weight_version,
+                self.rollout_engines,
+                converted_named_tensors,
+            )
+            ray.get(refs)
+            converted_named_tensors.clear()
         if pbar:
             pbar.update(1)
 

@@ -15,7 +15,6 @@ from miles.ray.rollout.rollout_server import RolloutServer, start_rollout_server
 from miles.ray.rollout.router_manager import start_session_server
 from miles.ray.rollout.server_cell import get_cell_indexer_of_id_map
 from miles.ray.rollout.train_data_conversion import convert_samples_to_train_data, split_train_data_by_dp
-from miles.ray.utils import Lock
 from miles.rollout.base_types import (
     RolloutFnConstructorInput,
     RolloutFnEvalInput,
@@ -83,7 +82,6 @@ class RolloutManager:
             self.servers = start_rollout_servers(args, pg)
             start_session_server(args)
             dashboard_hooks.register_router(args)
-        self.rollout_engine_lock = Lock.options(num_cpus=1, num_gpus=0).remote()
         self.rollout_id = -1
 
         self._metric_checker = MetricChecker.maybe_create(args)
@@ -226,22 +224,20 @@ class RolloutManager:
 
     # -------------------------- engine management -----------------------------
 
-    async def get_updatable_engines_and_lock(self):
+    async def get_updatable_engines(self):
         """Return engines eligible for weight updates."""
         srv = self._get_updatable_server()
         if not srv:
-            return EnginesAndLock(
+            return UpdatableEngines(
                 rollout_engines=[],
-                rollout_engine_lock=self.rollout_engine_lock,
                 has_new_engines=False,
                 engine_gpu_counts=[],
                 engine_gpu_offsets=[],
             )
 
         await srv.wait_all_engines_alive()
-        return EnginesAndLock(
+        return UpdatableEngines(
             rollout_engines=[e.actor_handle for e in srv.engines],
-            rollout_engine_lock=self.rollout_engine_lock,
             has_new_engines=srv.has_new_engines,
             engine_gpu_counts=srv.engine_gpu_counts,
             engine_gpu_offsets=srv.engine_gpu_offsets,
@@ -357,9 +353,8 @@ class RolloutManager:
 
 
 @dataclass(frozen=True)
-class EnginesAndLock:
+class UpdatableEngines:
     rollout_engines: list[ray.actor.ActorHandle]
-    rollout_engine_lock: ray.actor.ActorHandle
     has_new_engines: bool
     engine_gpu_counts: list[int]
     engine_gpu_offsets: list[int]

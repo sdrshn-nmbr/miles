@@ -96,7 +96,7 @@ class RayTrainGroup:
         if self.args.use_fault_tolerance:
             await self.rollout_manager.recover_updatable_engines.remote()
 
-        info = await self.rollout_manager.get_updatable_engines_and_lock.remote()
+        info = await self.rollout_manager.get_updatable_engines.remote()
         await self.rollout_manager.health_monitoring_pause.remote()
 
         await self._broadcast("update_weights", info=info)
