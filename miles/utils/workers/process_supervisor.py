@@ -23,6 +23,21 @@ _SUPERVISED_SUBPROCESS_NAME = "miles_supervised_subprocess"
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    args, command = _parse_args(argv)
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format="[%(asctime)s] [process_supervisor] %(levelname)s %(message)s",
+    )
+
+    return supervise(
+        command=command,
+        num_subprocesses=args.num_subprocesses,
+        termination_grace_period_seconds=args.termination_grace_period_seconds,
+    )
+
+
+def _parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     parser = _build_parser()
     if "--" not in argv:
         parser.error("the supervised command must be given after '--'")
@@ -37,16 +52,7 @@ def main(argv: list[str] | None = None) -> int:
     if not math.isfinite(args.termination_grace_period_seconds) or args.termination_grace_period_seconds < 0:
         parser.error("--termination-grace-period-seconds must be finite and non-negative")
 
-    logging.basicConfig(
-        level=logging.INFO,
-        format="[%(asctime)s] [process_supervisor] %(levelname)s %(message)s",
-    )
-
-    return supervise(
-        command=command,
-        num_subprocesses=args.num_subprocesses,
-        termination_grace_period_seconds=args.termination_grace_period_seconds,
-    )
+    return args, command
 
 
 def _build_parser() -> argparse.ArgumentParser:
