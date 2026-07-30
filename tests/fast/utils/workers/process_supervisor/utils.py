@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ctypes
 import json
 import os
 import signal
@@ -124,25 +123,14 @@ def _failure(*, local_rank: int = 0, exitcode: int, timestamp: int = 0) -> Proce
     return failure
 
 
-def _fake_libc(monkeypatch, *, result: int = 0, errno_value: int = 0) -> _FakeLibc:
-    libc = _FakeLibc(result)
-    monkeypatch.setattr(ctypes, "CDLL", lambda name, use_errno: libc)
-    monkeypatch.setattr(ctypes, "get_errno", lambda: errno_value)
-    monkeypatch.setattr(sys, "platform", "linux")
-    return libc
-
-
 def _record_supervisor(monkeypatch) -> list[dict]:
     created: list[dict] = []
 
-    class _RecordingSupervisor:
-        def __init__(self, **kwargs) -> None:
-            created.append(kwargs)
+    def supervise(**kwargs) -> int:
+        created.append(kwargs)
+        return RECORDED_SUPERVISOR_EXIT_CODE
 
-        def run(self) -> int:
-            return RECORDED_SUPERVISOR_EXIT_CODE
-
-    monkeypatch.setattr(cli_module, "ProcessSupervisor", _RecordingSupervisor)
+    monkeypatch.setattr(cli_module, "supervise", supervise)
     return created
 
 
@@ -165,16 +153,6 @@ def _recorded_signals(run: SupervisorRun) -> dict[str, int]:
         message="every subprocess to record the signal it received",
     )
     return {path.name.removeprefix("signal-"): int(path.read_text()) for path in run.report_dir.glob("signal-*")}
-
-
-class _FakeLibc:
-    def __init__(self, result: int) -> None:
-        self._result = result
-        self.calls: list[tuple[int, ...]] = []
-
-    def prctl(self, *args: int) -> int:
-        self.calls.append(args)
-        return self._result
 
 
 @dataclass

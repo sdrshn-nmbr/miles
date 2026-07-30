@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import sys
 
 import pytest
@@ -10,7 +11,7 @@ from tests.fast.utils.workers.process_supervisor.utils import (
 )
 
 from miles.utils.workers.process_supervisor.cli import main
-from miles.utils.workers.process_supervisor.supervisor import ProcessSupervisor
+from miles.utils.workers.process_supervisor.supervisor import supervise
 
 
 @pytest.mark.usefixtures("unconfigured_root_logging")
@@ -121,8 +122,8 @@ class TestMain:
 
         assert exc_info.value.code == 2
 
-    def test_the_constructor_default_grace_period_matches_the_documented_one(self):
-        """Callers that build the supervisor directly must get the same default as the CLI."""
-        supervisor = ProcessSupervisor(command=["true"], num_subprocesses=1)
+    def test_the_function_default_grace_period_matches_the_documented_one(self):
+        """Callers that call supervise directly must get the same default as the CLI."""
+        parameters = inspect.signature(supervise).parameters
 
-        assert supervisor._termination_grace_period_seconds == DOCUMENTED_DEFAULT_GRACE_PERIOD_SECONDS
+        assert parameters["termination_grace_period_seconds"].default == DOCUMENTED_DEFAULT_GRACE_PERIOD_SECONDS

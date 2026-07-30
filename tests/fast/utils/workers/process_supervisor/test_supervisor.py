@@ -3,24 +3,21 @@ from __future__ import annotations
 import logging
 import os
 import signal
-import sys
 
 from tests.fast.utils.workers.process_supervisor.utils import (
     CHILD_PID,
     _failure,
     _fake_context,
-    _raise_os_error,
     _run_result,
 )
 from torch.distributed.elastic.multiprocessing.api import SignalException
 
-import miles.utils.workers.process_supervisor.subprocess_entrypoint as subprocess_entrypoint
 import miles.utils.workers.process_supervisor.supervisor as supervisor_module
-from miles.utils.workers.process_supervisor.subprocess_entrypoint import (
-    SIGNALS_TO_HANDLE_ENV_VAR,
-    STASHED_SIGNALS_ENV_VAR,
+from miles.utils.workers.process_supervisor.supervisor import (
+    _SIGNALS_TO_HANDLE_ENV_VAR,
+    SUBPROCESS_INDEX_ENV_VAR,
+    supervise,
 )
-from miles.utils.workers.process_supervisor.supervisor import SUBPROCESS_INDEX_ENV_VAR, ProcessSupervisor
 
 OTHER_CHILD_PID = CHILD_PID + 1
 
@@ -30,26 +27,28 @@ class TestSpawning:
         """Each rank has to be told which of the N copies it is, through the environment."""
         started = _record_start_processes(monkeypatch)
 
-        _supervisor(num_subprocesses=3)._spawn_all()
+        supervise(command=["sleep", "1"], num_subprocesses=3)
 
-        indices = {index: env[SUBPROCESS_INDEX_ENV_VAR] for index, env in started[0]["envs"].items()}
-        assert indices == {0: "0", 1: "1", 2: "2"}
+        assert started[0]["envs"] == {
+            0: {SUBPROCESS_INDEX_ENV_VAR: "0"},
+            1: {SUBPROCESS_INDEX_ENV_VAR: "1"},
+            2: {SUBPROCESS_INDEX_ENV_VAR: "2"},
+        }
 
-    def test_the_supervised_command_runs_behind_the_parent_death_signal_shim(self, monkeypatch):
-        """The shim arms the kernel fate-share and only then becomes the supervised command."""
+    def test_the_supervised_command_is_spawned_directly(self, monkeypatch):
+        """No wrapper sits between torchelastic and the command, so the pid it logs is the command's."""
         started = _record_start_processes(monkeypatch)
 
-        _supervisor(command=["sleep", "1"], num_subprocesses=2)._spawn_all()
+        supervise(command=["sleep", "1"], num_subprocesses=2)
 
-        expected_args = ("-m", subprocess_entrypoint.__name__, str(os.getpid()), "sleep", "1")
-        assert started[0]["entrypoint"] == sys.executable
-        assert started[0]["args"] == {0: expected_args, 1: expected_args}
+        assert started[0]["entrypoint"] == "sleep"
+        assert started[0]["args"] == {0: ("1",), 1: ("1",)}
 
     def test_neither_standard_stream_is_redirected_or_tailed(self, monkeypatch):
         """Redirecting swallows the container log, and tailing spins a polling thread per stream forever."""
         started = _record_start_processes(monkeypatch)
 
-        _supervisor(num_subprocesses=2)._spawn_all()
+        supervise(command=["sleep", "1"], num_subprocesses=2)
 
         destinations = started[0]["logs_specs"].reify({0: {}, 1: {}})
         assert destinations.stdouts == {0: "", 1: ""}
@@ -60,30 +59,11 @@ class TestSpawning:
     def test_the_signals_torchelastic_handles_are_pinned(self, monkeypatch):
         """An inherited value for this variable would silently disable the whole shutdown path."""
         _record_start_processes(monkeypatch)
-        monkeypatch.setenv(SIGNALS_TO_HANDLE_ENV_VAR, "SIGHUP")
+        monkeypatch.setenv(_SIGNALS_TO_HANDLE_ENV_VAR, "SIGHUP")
 
-        _supervisor()._spawn_all()
+        supervise(command=["sleep", "1"], num_subprocesses=1)
 
-        assert os.environ[SIGNALS_TO_HANDLE_ENV_VAR] == "SIGTERM,SIGINT"
-
-    def test_the_inherited_signals_value_is_stashed_for_every_subprocess(self, monkeypatch):
-        """The pinned value is supervisor configuration; the command gets its own environment back."""
-        started = _record_start_processes(monkeypatch)
-        monkeypatch.setenv(SIGNALS_TO_HANDLE_ENV_VAR, "SIGHUP")
-
-        _supervisor(num_subprocesses=2)._spawn_all()
-
-        stashes = {index: env[STASHED_SIGNALS_ENV_VAR] for index, env in started[0]["envs"].items()}
-        assert stashes == {0: "SIGHUP", 1: "SIGHUP"}
-
-    def test_an_absent_signals_variable_is_stashed_as_empty(self, monkeypatch):
-        """An empty stash tells the shim to remove the variable rather than keep our pinned value."""
-        started = _record_start_processes(monkeypatch)
-        monkeypatch.delenv(SIGNALS_TO_HANDLE_ENV_VAR, raising=False)
-
-        _supervisor()._spawn_all()
-
-        assert started[0]["envs"][0][STASHED_SIGNALS_ENV_VAR] == ""
+        assert os.environ[_SIGNALS_TO_HANDLE_ENV_VAR] == "SIGTERM,SIGINT"
 
     def test_each_spawned_subprocess_is_logged_under_its_own_index(self, monkeypatch, caplog):
         """An operator maps a rank to a pid using this line and nothing else."""
@@ -94,16 +74,6 @@ class TestSpawning:
 
         assert f"Spawned subprocess index=0 pid={CHILD_PID}" in caplog.text
         assert f"Spawned subprocess index=1 pid={OTHER_CHILD_PID}" in caplog.text
-
-    def test_a_command_that_cannot_be_spawned_at_all_exits_nonzero(self, monkeypatch, caplog):
-        """A pod whose entrypoint cannot start must fail rather than hang."""
-        monkeypatch.setattr(supervisor_module, "start_processes", _raise_os_error)
-
-        with caplog.at_level(logging.ERROR, logger=supervisor_module.__name__):
-            exit_code = _supervisor().run()
-
-        assert exit_code == 1
-        assert "Traceback (most recent call last)" in caplog.text
 
 
 class TestSubprocessExit:
@@ -154,16 +124,6 @@ class TestSignalForwarding:
 
         assert context.close_calls == [(signal.SIGINT, 2.0)]
 
-    def test_a_signal_arriving_while_spawning_is_still_the_exit_code(self, monkeypatch):
-        """torchelastic installs its handlers before it spawns, so a SIGTERM can land that early."""
-
-        def start_processes(**kwargs) -> None:
-            raise SignalException("got SIGTERM", sigval=signal.SIGTERM)
-
-        monkeypatch.setattr(supervisor_module, "start_processes", start_processes)
-
-        assert _supervisor().run() == 128 + signal.SIGTERM
-
     def test_the_forwarding_is_announced_in_the_log(self, monkeypatch, caplog):
         """An operator reconstructs why a pod died from this line."""
         context = _fake_context(wait_outcome=SignalException("got SIGTERM", sigval=signal.SIGTERM))
@@ -174,19 +134,6 @@ class TestSignalForwarding:
         assert "Received SIGTERM, forwarding it to every subprocess" in caplog.text
 
 
-def _supervisor(
-    *,
-    command: list[str] | None = None,
-    num_subprocesses: int = 1,
-    termination_grace_period_seconds: float = 1.0,
-) -> ProcessSupervisor:
-    return ProcessSupervisor(
-        command=command or ["true"],
-        num_subprocesses=num_subprocesses,
-        termination_grace_period_seconds=termination_grace_period_seconds,
-    )
-
-
 def _run(
     monkeypatch,
     *,
@@ -195,10 +142,11 @@ def _run(
     termination_grace_period_seconds: float = 1.0,
 ) -> int:
     monkeypatch.setattr(supervisor_module, "start_processes", lambda **kwargs: context)
-    return _supervisor(
+    return supervise(
+        command=["true"],
         num_subprocesses=num_subprocesses,
         termination_grace_period_seconds=termination_grace_period_seconds,
-    ).run()
+    )
 
 
 def _record_start_processes(monkeypatch) -> list[dict]:
@@ -206,7 +154,7 @@ def _record_start_processes(monkeypatch) -> list[dict]:
 
     def start_processes(**kwargs) -> object:
         started.append(kwargs)
-        return _fake_context(num_subprocesses=len(kwargs["envs"]))
+        return _fake_context(num_subprocesses=len(kwargs["envs"]), wait_outcome=_run_result())
 
     monkeypatch.setattr(supervisor_module, "start_processes", start_processes)
     return started

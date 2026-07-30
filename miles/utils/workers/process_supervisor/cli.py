@@ -8,7 +8,7 @@ import sys
 from miles.utils.workers.process_supervisor.supervisor import (
     _DEFAULT_TERMINATION_GRACE_PERIOD_SECONDS,
     SUBPROCESS_INDEX_ENV_VAR,
-    ProcessSupervisor,
+    supervise,
 )
 
 
@@ -33,22 +33,21 @@ def main(argv: list[str] | None = None) -> int:
         format="[%(asctime)s] [process_supervisor] %(levelname)s %(message)s",
     )
 
-    supervisor = ProcessSupervisor(
+    return supervise(
         command=command,
         num_subprocesses=args.num_subprocesses,
         termination_grace_period_seconds=args.termination_grace_period_seconds,
     )
-    return supervisor.run()
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m miles.utils.workers.process_supervisor",
         description=(
-            "Run several copies of one command inside a single container and tie their lifetimes together. "
+            "Run several copies of one command as the PID 1 of a container and tie their lifetimes together. "
             f"Every copy runs in its own session and gets {SUBPROCESS_INDEX_ENV_VAR} set to its index. "
             "The first copy to fail takes down all the others, and the supervisor exits with its exit code. "
-            "Every copy is killed when the supervisor exits, even one that left its own process group."
+            "When the supervisor itself dies, the container's PID namespace takes every remaining process with it."
         ),
     )
     parser.add_argument("--num-subprocesses", type=int, required=True, help="How many copies of the command to run")
@@ -56,6 +55,6 @@ def _build_parser() -> argparse.ArgumentParser:
         "--termination-grace-period-seconds",
         type=float,
         default=_DEFAULT_TERMINATION_GRACE_PERIOD_SECONDS,
-        help="How long subprocesses may take to exit after SIGTERM before they are SIGKILLed",
+        help="How long subprocesses may take to exit after a forwarded signal before they are SIGKILLed",
     )
     return parser
