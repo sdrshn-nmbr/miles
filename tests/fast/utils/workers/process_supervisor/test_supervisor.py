@@ -8,11 +8,7 @@ from tests.fast.utils.workers.process_supervisor.utils import CHILD_PID, _failur
 from torch.distributed.elastic.multiprocessing.api import SignalException
 
 import miles.utils.workers.process_supervisor as supervisor_module
-from miles.utils.workers.process_supervisor import (
-    _SIGNALS_TO_HANDLE_ENV_VAR,
-    SUBPROCESS_INDEX_ENV_VAR,
-    supervise,
-)
+from miles.utils.workers.process_supervisor import _SIGNALS_TO_HANDLE_ENV_VAR, SUBPROCESS_INDEX_ENV_VAR, supervise
 
 OTHER_CHILD_PID = CHILD_PID + 1
 

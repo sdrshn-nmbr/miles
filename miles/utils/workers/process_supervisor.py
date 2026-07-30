@@ -3,13 +3,22 @@ from __future__ import annotations
 import argparse
 import logging
 import math
+import os
+import signal
 import sys
 
-from miles.utils.workers.process_supervisor.supervisor import (
-    _DEFAULT_TERMINATION_GRACE_PERIOD_SECONDS,
-    SUBPROCESS_INDEX_ENV_VAR,
-    supervise,
-)
+from torch.distributed.elastic.multiprocessing import start_processes
+from torch.distributed.elastic.multiprocessing.api import LogsDest, LogsSpecs, RunProcsResult, SignalException
+
+logger = logging.getLogger(__name__)
+
+SUBPROCESS_INDEX_ENV_VAR = "MILES_SUPERVISOR_SUBPROCESS_INDEX"
+
+_DEFAULT_TERMINATION_GRACE_PERIOD_SECONDS = 30.0
+_FORWARDED_SIGNALS = (signal.SIGTERM, signal.SIGINT)
+_INHERITED_STREAM = ""
+_SIGNALS_TO_HANDLE_ENV_VAR = "TORCHELASTIC_SIGNALS_TO_HANDLE"
+_SUPERVISED_SUBPROCESS_NAME = "miles_supervised_subprocess"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -58,24 +67,6 @@ def _build_parser() -> argparse.ArgumentParser:
         help="How long subprocesses may take to exit after a forwarded signal before they are SIGKILLed",
     )
     return parser
-from __future__ import annotations
-
-import logging
-import os
-import signal
-
-from torch.distributed.elastic.multiprocessing import start_processes
-from torch.distributed.elastic.multiprocessing.api import LogsDest, LogsSpecs, RunProcsResult, SignalException
-
-logger = logging.getLogger(__name__)
-
-SUBPROCESS_INDEX_ENV_VAR = "MILES_SUPERVISOR_SUBPROCESS_INDEX"
-
-_DEFAULT_TERMINATION_GRACE_PERIOD_SECONDS = 30.0
-_FORWARDED_SIGNALS = (signal.SIGTERM, signal.SIGINT)
-_INHERITED_STREAM = ""
-_SIGNALS_TO_HANDLE_ENV_VAR = "TORCHELASTIC_SIGNALS_TO_HANDLE"
-_SUPERVISED_SUBPROCESS_NAME = "miles_supervised_subprocess"
 
 
 def supervise(
@@ -135,9 +126,7 @@ def _exit_code_from_result(result: RunProcsResult) -> int:
 
 def _exit_code_from_wait_result(wait_result: int) -> int:
     return 128 - wait_result if wait_result < 0 else wait_result
-import sys
 
-from miles.utils.workers.process_supervisor.cli import main
 
 if __name__ == "__main__":
     sys.exit(main())

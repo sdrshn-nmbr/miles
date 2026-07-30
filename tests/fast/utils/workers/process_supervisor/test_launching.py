@@ -17,10 +17,10 @@ from tests.fast.utils.workers.process_supervisor.utils import (
     _record_supervisor,
 )
 
-from miles.utils.workers.process_supervisor import main
 from miles.utils.workers.process_supervisor import (
     _DEFAULT_TERMINATION_GRACE_PERIOD_SECONDS,
     SUBPROCESS_INDEX_ENV_VAR,
+    main,
 )
 
 
