@@ -24,13 +24,7 @@ MODE_IGNORE_SIGTERM = "ignore-sigterm"
 MODE_RECORD_SIGNAL = "record-signal"
 
 REPORT_WAIT_TIMEOUT_SECONDS = 30.0
-_STUBBORN_GRANDCHILD = (
-    "import signal, sys, time\n"
-    "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-    "open(sys.argv[1], 'w').close()\n"
-    "while True: time.sleep(3600)"
-)
-_PLAIN_GRANDCHILD = "import sys, time\nopen(sys.argv[1], 'w').close()\nwhile True: time.sleep(3600)"
+_GRANDCHILD = "import sys, time\nopen(sys.argv[1], 'w').close()\nwhile True: time.sleep(3600)"
 
 
 def main() -> int:
@@ -60,9 +54,7 @@ def main() -> int:
         signal.signal(signal.SIGTERM, recorder)
         signal.signal(signal.SIGINT, recorder)
     if args.spawn_grandchild and selected:
-        report["grandchild_pid"] = _spawn_grandchild(
-            report_dir=report_dir, index=index, stubborn=args.stubborn_grandchild
-        )
+        report["grandchild_pid"] = _spawn_grandchild(report_dir=report_dir, index=index)
 
     _write_report(report_dir=report_dir, index=index, report=report)
     if selected and args.wait_for_reports is not None:
@@ -89,7 +81,6 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--only-index", default=None)
     parser.add_argument("--record-signal", action="store_true")
     parser.add_argument("--spawn-grandchild", action="store_true")
-    parser.add_argument("--stubborn-grandchild", action="store_true")
     parser.add_argument("--exit-code", type=int, default=0)
     parser.add_argument("--wait-for-reports", type=int, default=None)
     parser.add_argument("--emit-stream-markers", action="store_true")
@@ -103,11 +94,10 @@ def _wait_for_reports(*, report_dir: Path, count: int) -> None:
     )
 
 
-def _spawn_grandchild(*, report_dir: Path, index: str, stubborn: bool) -> int:
+def _spawn_grandchild(*, report_dir: Path, index: str) -> int:
     ready_path = report_dir / f"grandchild-ready-{index}"
-    source = _STUBBORN_GRANDCHILD if stubborn else _PLAIN_GRANDCHILD
-    grandchild = subprocess.Popen([sys.executable, "-c", source, str(ready_path)])
-    _wait_until(ready_path.exists, message="the grandchild to install its signal handler")
+    grandchild = subprocess.Popen([sys.executable, "-c", _GRANDCHILD, str(ready_path)])
+    _wait_until(ready_path.exists, message="the grandchild to report ready")
     return grandchild.pid
 
 

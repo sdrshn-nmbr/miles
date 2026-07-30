@@ -79,14 +79,3 @@ def launch_supervisor(tmp_path: Path) -> Iterator[Callable[..., SupervisorRun]]:
 @pytest.fixture
 def unconfigured_root_logging(monkeypatch) -> None:
     monkeypatch.setattr(logging, "basicConfig", lambda **kwargs: None)
-
-
-@pytest.fixture
-def restored_signal_state() -> Iterator[None]:
-    watched = (signal.SIGURG, signal.SIGWINCH, signal.SIGTERM, signal.SIGINT)
-    previous_handlers = {signum: signal.getsignal(signum) for signum in watched}
-
-    yield
-
-    for signum, previous_handler in previous_handlers.items():
-        signal.signal(signum, previous_handler)
