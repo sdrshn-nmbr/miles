@@ -4,7 +4,6 @@ import json
 import os
 import signal
 import subprocess
-import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -132,10 +131,6 @@ def _record_supervisor(monkeypatch) -> list[dict]:
 
     monkeypatch.setattr(cli_module, "supervise", supervise)
     return created
-
-
-def _raise_os_error(*args, **kwargs) -> None:
-    raise OSError("cannot spawn")
 
 
 def _modes(reports: dict[str, dict]) -> dict[str, str]:
