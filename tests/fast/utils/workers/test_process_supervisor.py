@@ -16,6 +16,7 @@ from pathlib import Path
 from types import FrameType
 
 import pytest
+from torch.distributed.elastic.multiprocessing import DefaultLogsSpecs
 from torch.distributed.elastic.multiprocessing.api import RunProcsResult, SignalException
 from torch.distributed.elastic.multiprocessing.errors import ProcessFailure
 
@@ -244,17 +245,17 @@ class TestSpawning:
         assert started[0]["entrypoint"] == "sleep"
         assert started[0]["args"] == {0: ("1",), 1: ("1",)}
 
-    def test_neither_standard_stream_is_redirected_or_tailed(self, monkeypatch):
-        """Redirecting swallows the container log, and tailing spins a polling thread per stream forever."""
+    def test_both_standard_streams_are_teed_back_with_rank_prefixes(self, monkeypatch):
+        """The pod log interleaves every rank's output, so each line must say which rank wrote it."""
         started = _record_start_processes(monkeypatch)
 
         supervise(command=["sleep", "1"], num_subprocesses=2)
 
+        assert isinstance(started[0]["logs_specs"], DefaultLogsSpecs)
+        assert started[0]["log_line_prefixes"] == {0: "[rank0] ", 1: "[rank1] "}
         destinations = started[0]["logs_specs"].reify({0: {}, 1: {}})
-        assert destinations.stdouts == {0: "", 1: ""}
-        assert destinations.stderrs == {0: "", 1: ""}
-        assert destinations.tee_stdouts == {}
-        assert destinations.tee_stderrs == {}
+        assert sorted(destinations.tee_stdouts) == [0, 1]
+        assert sorted(destinations.tee_stderrs) == [0, 1]
 
     def test_the_signals_torchelastic_handles_are_pinned(self, monkeypatch):
         """An inherited value for this variable would silently disable the whole shutdown path."""
@@ -404,8 +405,8 @@ class TestSubprocessLaunching:
 
         assert sorted(reports) == ["0", "1"]
 
-    def test_both_standard_streams_are_inherited_by_every_subprocess(self, launch_supervisor):
-        """Container logs come from the subprocesses, so neither stream may be redirected away."""
+    def test_both_standard_streams_reach_the_container_log_with_rank_prefixes(self, launch_supervisor):
+        """Container logs interleave every rank's streams, so each line carries the rank that wrote it."""
         run = launch_supervisor(
             num_subprocesses=2,
             child_args=["--mode", "exit", "--emit-stream-markers", "--wait-for-reports", "2"],
@@ -414,8 +415,9 @@ class TestSubprocessLaunching:
 
         stdout, stderr = run.process.communicate(timeout=SUPERVISOR_EXIT_TIMEOUT_SECONDS)
 
-        assert sorted(_marker_indices(stdout, STDOUT_MARKER)) == ["0", "1"]
-        assert sorted(_marker_indices(stderr, STDERR_MARKER)) == ["0", "1"]
+        for index in ("0", "1"):
+            assert f"[rank{index}] {STDOUT_MARKER}{index}" in stdout
+            assert f"[rank{index}] {STDERR_MARKER}{index}" in stderr
 
     def test_a_single_subprocess_is_supervised_like_any_other_count(self, launch_supervisor):
         """The degenerate one-rank-per-pod case still spawns, supervises and propagates."""
@@ -747,10 +749,6 @@ def _record_supervisor(monkeypatch) -> list[dict]:
 
 def _modes(reports: dict[str, dict]) -> dict[str, str]:
     return {index: report["mode"] for index, report in reports.items()}
-
-
-def _marker_indices(stream: str, marker: str) -> list[str]:
-    return [line.removeprefix(marker) for line in stream.splitlines() if line.startswith(marker)]
 
 
 def _recorded_signals(run: SupervisorRun) -> dict[str, int]:

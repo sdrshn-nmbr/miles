@@ -7,8 +7,8 @@ import os
 import signal
 import sys
 
-from torch.distributed.elastic.multiprocessing import start_processes
-from torch.distributed.elastic.multiprocessing.api import LogsDest, LogsSpecs, RunProcsResult, SignalException
+from torch.distributed.elastic.multiprocessing import DefaultLogsSpecs, Std, start_processes
+from torch.distributed.elastic.multiprocessing.api import RunProcsResult, SignalException
 
 logger = logging.getLogger(__name__)
 
@@ -16,7 +16,6 @@ SUBPROCESS_INDEX_ENV_VAR = "MILES_SUPERVISOR_SUBPROCESS_INDEX"
 
 _DEFAULT_TERMINATION_GRACE_PERIOD_SECONDS = 30.0
 _FORWARDED_SIGNALS = (signal.SIGTERM, signal.SIGINT)
-_INHERITED_STREAM = ""
 _SIGNALS_TO_HANDLE_ENV_VAR = "TORCHELASTIC_SIGNALS_TO_HANDLE"
 _SUPERVISED_SUBPROCESS_NAME = "miles_supervised_subprocess"
 
@@ -89,7 +88,8 @@ def supervise(
         entrypoint=command[0],
         args={index: tuple(command[1:]) for index in indices},
         envs={index: {SUBPROCESS_INDEX_ENV_VAR: str(index)} for index in indices},
-        logs_specs=_InheritedLogsSpecs(),
+        logs_specs=DefaultLogsSpecs(tee=Std.ALL),
+        log_line_prefixes={index: f"[rank{index}] " for index in indices},
     )
 
     try:
@@ -103,20 +103,6 @@ def supervise(
 
     assert result is not None
     return _exit_code_from_result(result)
-
-
-class _InheritedLogsSpecs(LogsSpecs):
-    def reify(self, envs: dict[int, dict[str, str]]) -> LogsDest:
-        inherited = dict.fromkeys(envs, _INHERITED_STREAM)
-        return LogsDest(
-            stdouts=inherited,
-            stderrs=inherited,
-            error_files=dict.fromkeys(envs, os.devnull),
-        )
-
-    @property
-    def root_log_dir(self) -> str:
-        return os.devnull
 
 
 def _exit_code_from_result(result: RunProcsResult) -> int:
