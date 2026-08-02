@@ -77,7 +77,8 @@ class ServerCell:
 
         self._mark_pending_weights(server_url=server_url, bootstrap_port=bootstrap_port)
 
-        await self.mark_weights_ready()
+        if not self.meta.update_weights:
+            await self.mark_weights_ready()
 
     async def mark_weights_ready(self):
         self._mark_serving()
