@@ -109,12 +109,14 @@ class InferenceController:
             srv.clear_has_new_engines()
 
         # TODO: this code is assuming the func is renamed to `end_weight_update`
-        await asyncio.gather(*[
-            cell.mark_weights_ready()
-            for srv in self.servers.values()
-            for cell_id, cell in srv.server_cells.items()
-            if cell_id in snapshot_cell_ids
-        ])
+        await asyncio.gather(
+            *[
+                cell.mark_weights_ready()
+                for srv in self.servers.values()
+                for cell_id, cell in srv.server_cells.items()
+                if cell_id in snapshot_cell_ids
+            ]
+        )
 
     async def recover_updatable_engines(self) -> None:
         raise NotImplementedError("new ft to be implemented")
