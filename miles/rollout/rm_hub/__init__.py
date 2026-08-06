@@ -43,7 +43,9 @@ def _resolve_reward_config(args, sample: Sample) -> tuple[str | None, str]:
 
 async def async_rm(args, sample: Sample, *, evaluation: bool = False, **kwargs):
     if not evaluation and args.loss_type == "opsd_loss":
-        return await score_opsd_sample(args, sample, **kwargs)
+        if args.opsd_type == "sglang":
+            return await score_opsd_sample(args, sample, **kwargs)
+        return 0.0
 
     custom_rm_path, rm_type = _resolve_reward_config(args, sample)
 

@@ -22,6 +22,7 @@ ROLLOUT_DATA_TENSOR_DTYPES = {
     "opd_reverse_kl": "float32",
     "opsd_teacher_token_ids": "int32",
     "opsd_teacher_scores": "float32",
+    "opsd_teacher_tokens": "int32",
     "rollout_routed_experts": "int32",
     "rollout_indexer_topk": "int32",
 }
@@ -31,6 +32,7 @@ ROLLOUT_DATA_VALUE_SPEC: dict[str, ValueSpec] = {
     "partition": ValueSpec(codec="ndarray", dtype="int64"),
     "seq_witness_ids": ValueSpec(codec="ndarray", dtype="int64"),
     "response_lengths": ValueSpec(codec="ndarray", dtype="int64"),
+    "opsd_teacher_total_lengths": ValueSpec(codec="ndarray", dtype="int64"),
     "rewards": ValueSpec(codec="ndarray", dtype="float32"),
     "truncated": ValueSpec(codec="ndarray", dtype="int64"),
     "round_number": ValueSpec(codec="ndarray", dtype="int64"),
@@ -165,6 +167,18 @@ def convert_samples_to_train_data(
         train_data["opsd_teacher_scores"] = [
             torch.as_tensor(sample.opsd_teacher_scores, dtype=torch.float32).reshape(-1) for sample in samples
         ]
+
+    if args.loss_type == "opsd_loss" and args.opsd_type == "megatron":
+        if any(sample.privileged_prompt_tokens is None for sample in samples):
+            raise ValueError("Megatron OPSD requires privileged prompt tokens for every sample.")
+        train_data["opsd_teacher_tokens"] = [
+            [
+                *sample.privileged_prompt_tokens,
+                *(sample.tokens[-sample.response_length :] if sample.response_length else []),
+            ]
+            for sample in samples
+        ]
+        train_data["opsd_teacher_total_lengths"] = [len(tokens) for tokens in train_data["opsd_teacher_tokens"]]
 
     x = metadata.get("dynamic_global_batch_size")
     assert args.use_dynamic_global_batch_size == (x is not None)
@@ -336,6 +350,8 @@ def _package_shards(args, data: dict[str, Any], partitions) -> list[dict[str, An
             "opd_reverse_kl",
             "opsd_teacher_token_ids",
             "opsd_teacher_scores",
+            "opsd_teacher_tokens",
+            "opsd_teacher_total_lengths",
             "seq_witness_ids",
             "weight_versions",
             "adapter_slots",

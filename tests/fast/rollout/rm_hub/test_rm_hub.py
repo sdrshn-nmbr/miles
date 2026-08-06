@@ -34,6 +34,15 @@ class TestAsyncRm:
         assert train_reward == {"token_ids": [[7, 8]], "scores": [[-0.1, -2.0]]}
         assert eval_reward == 1
 
+    def test_megatron_opsd_defers_training_signal_but_evaluation_uses_task_reward(self, mock_args):
+        mock_args.loss_type = "opsd_loss"
+        mock_args.opsd_type = "megatron"
+        mock_args.rm_type = "math"
+        sample = Sample(prompt="", response=r"\boxed{42}", label="42")
+
+        assert run(async_rm(mock_args, sample)) == 0.0
+        assert run(async_rm(mock_args, sample, evaluation=True)) == 1
+
     @pytest.mark.parametrize(
         "rm_type,response,label,expected",
         [

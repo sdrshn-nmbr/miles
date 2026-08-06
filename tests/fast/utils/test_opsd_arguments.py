@@ -129,3 +129,38 @@ class TestOPSDArguments:
 
         with pytest.raises(ValueError, match="JSON object"):
             miles_validate_args(args)
+
+    def test_megatron_opsd_requires_teacher_checkpoint(self):
+        args = self._parse(
+            [
+                "--loss-type",
+                "opsd_loss",
+                "--disable-compute-advantages-and-returns",
+                "--opsd-type",
+                "megatron",
+                "--label-key",
+                "label",
+            ]
+        )
+
+        with pytest.raises(ValueError, match="--opsd-teacher-load"):
+            miles_validate_args(args)
+
+    def test_megatron_opsd_requires_weight_backuper(self, tmp_path):
+        args = self._parse(
+            [
+                "--loss-type",
+                "opsd_loss",
+                "--disable-compute-advantages-and-returns",
+                "--opsd-type",
+                "megatron",
+                "--opsd-teacher-load",
+                str(tmp_path),
+                "--disable-weights-backuper",
+                "--label-key",
+                "label",
+            ]
+        )
+
+        with pytest.raises(ValueError, match="weights backuper"):
+            miles_validate_args(args)

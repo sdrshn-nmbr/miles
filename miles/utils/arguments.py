@@ -1682,7 +1682,7 @@ def get_miles_extra_args_provider(add_custom_arguments=None):
         def add_on_policy_self_distillation_arguments(parser):
             parser.add_argument(
                 "--opsd-type",
-                choices=["sglang"],
+                choices=["sglang", "megatron"],
                 default=None,
                 help="OPSD fixed-teacher execution backend.",
             )
@@ -1713,6 +1713,17 @@ def get_miles_extra_args_provider(add_custom_arguments=None):
                 "--opsd-teacher-url",
                 default=None,
                 help="SGLang /generate endpoint for the frozen initial-policy OPSD teacher.",
+            )
+            parser.add_argument(
+                "--opsd-teacher-load",
+                default=None,
+                help="Megatron checkpoint containing the frozen initial-policy OPSD teacher.",
+            )
+            parser.add_argument(
+                "--opsd-teacher-ckpt-step",
+                type=int,
+                default=None,
+                help="Optional Megatron checkpoint step for the OPSD teacher.",
             )
             return parser
 
@@ -3030,6 +3041,8 @@ def miles_validate_args(args):
         for value in (
             args.opsd_type,
             args.opsd_teacher_url,
+            args.opsd_teacher_load,
+            args.opsd_teacher_ckpt_step,
             args.opsd_teacher_prompt_function_path,
         )
     )
@@ -3059,8 +3072,30 @@ def miles_validate_args(args):
         if args.custom_reward_post_process_path is not None:
             raise ValueError("OPSD owns reward post-processing and does not accept --custom-reward-post-process-path.")
 
-        if args.opsd_teacher_url is None:
-            raise ValueError("--opsd-type sglang requires --opsd-teacher-url.")
+        if args.opsd_type == "sglang":
+            if args.opsd_teacher_url is None:
+                raise ValueError("--opsd-type sglang requires --opsd-teacher-url.")
+            if args.opsd_teacher_load is not None or args.opsd_teacher_ckpt_step is not None:
+                raise ValueError("--opsd-type sglang does not accept Megatron teacher checkpoint arguments.")
+        else:
+            if args.opsd_teacher_url is not None:
+                raise ValueError("--opsd-type megatron does not accept --opsd-teacher-url.")
+            if args.train_backend != "megatron":
+                raise ValueError("--opsd-type megatron requires --train-backend megatron.")
+            if args.allgather_cp:
+                raise ValueError("--opsd-type megatron does not currently support --allgather-cp.")
+            if not args.enable_weights_backuper:
+                raise ValueError("--opsd-type megatron requires the weights backuper.")
+            if args.opsd_teacher_load is None:
+                raise ValueError("--opsd-type megatron requires --opsd-teacher-load.")
+            if not os.path.exists(args.opsd_teacher_load):
+                raise FileNotFoundError(f"opsd_teacher_load {args.opsd_teacher_load} does not exist, please check the path.")
+            if not os.path.exists(os.path.join(args.opsd_teacher_load, "latest_checkpointed_iteration.txt")):
+                logger.info(
+                    f"opsd_teacher_load {args.opsd_teacher_load} does not have "
+                    "latest_checkpointed_iteration.txt, please make sure it is a valid Megatron "
+                    "checkpoint directory."
+                )
 
     # TODO: During loading, we need to set the start_rollout_id here.
     if args.megatron_to_hf_mode == "bridge":

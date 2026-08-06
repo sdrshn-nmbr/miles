@@ -161,6 +161,27 @@ class TestConvertSamplesToTrainData:
                 custom_reward_post_process_func=None,
             )
 
+    def test_megatron_opsd_transports_privileged_prompt_with_exact_student_response(self):
+        args = make_args(
+            loss_type="opsd_loss",
+            opsd_type="megatron",
+            rewards_normalization=False,
+        )
+        sample = make_sample(response_length=2, reward=0.0)
+        sample.tokens = [1, 2, 3, 4]
+        sample.privileged_prompt_tokens = [8, 9, 10]
+
+        out = convert_samples_to_train_data(
+            args,
+            [sample],
+            metadata={},
+            custom_convert_samples_to_train_data_func=None,
+            custom_reward_post_process_func=None,
+        )
+
+        assert out["opsd_teacher_tokens"][0] == [8, 9, 10, 3, 4]
+        assert out["opsd_teacher_total_lengths"] == [5]
+
     def test_optional_field_round_number_from_metadata(self):
         args = make_args(rewards_normalization=False)
         s = make_sample()
@@ -602,6 +623,8 @@ class TestSplitTrainDataRaw:
             "opd_reverse_kl": [[float(i)] for i in range(4)],
             "opsd_teacher_token_ids": [torch.tensor([i, i + 1]) for i in range(4)],
             "opsd_teacher_scores": [torch.tensor([float(i), float(i + 1)]) for i in range(4)],
+            "opsd_teacher_tokens": [[i, i + 1, i + 2] for i in range(4)],
+            "opsd_teacher_total_lengths": [3] * 4,
         }
 
         args = MagicMock()
@@ -615,6 +638,8 @@ class TestSplitTrainDataRaw:
             assert len(part["opd_reverse_kl"]) == 2
             assert len(part["opsd_teacher_token_ids"]) == 2
             assert len(part["opsd_teacher_scores"]) == 2
+            assert len(part["opsd_teacher_tokens"]) == 2
+            assert len(part["opsd_teacher_total_lengths"]) == 2
 
     def test_no_witness_ids_when_absent(self) -> None:
         tokens = [[1, 2], [3, 4]]

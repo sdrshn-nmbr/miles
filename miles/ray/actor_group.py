@@ -36,7 +36,6 @@ class RayTrainGroup:
         num_gpus_per_actor: float = 1,
         role: str,
         with_ref: bool,
-        with_opd_teacher: bool = False,
     ) -> None:
         self.args = args
         self._num_nodes = num_nodes
@@ -44,7 +43,6 @@ class RayTrainGroup:
         self.role = role
         self.with_ref = with_ref
         self._rollout_manager = rollout_manager
-        self.with_opd_teacher = with_opd_teacher
 
         # Allocate the GPUs for actors w/o instantiating them
         self._actor_handles = self._allocate_gpus_for_actor(pg, num_gpus_per_actor)
@@ -70,7 +68,6 @@ class RayTrainGroup:
             self.args,
             self.role,
             with_ref=self.with_ref,
-            with_opd_teacher=self.with_opd_teacher,
             indep_dp_info=indep_dp_info,
         )
 

@@ -76,11 +76,10 @@ class TrainRayActor(RayActor):
         object_store.init_instance(args)
 
     # TODO mv the args into ctor
-    def init(self, args, role, with_ref=False, with_opd_teacher=False):
+    def init(self, args, role, with_ref=False):
         self.args = args
         self.role = role
         self.with_ref = with_ref
-        self.with_opd_teacher = with_opd_teacher
 
         if env_report := args.env_report:
             collect_and_print_node_env_report(

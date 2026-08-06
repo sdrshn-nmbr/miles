@@ -31,6 +31,29 @@ def _rollout_logprob_dtype(args: Namespace) -> torch.dtype:
     return torch.float32
 
 
+def _padded_max_seq_len(args: Namespace, lengths: list[int], cp_size: int, tp_size: int) -> int:
+    max_seq_len = max(lengths)
+    pad_size = tp_size * args.data_pad_size_multiplier
+    max_compress_ratio = max(args.compress_ratios) if args.compress_ratios else 0
+    if max_compress_ratio:
+        local_seqlen_multiple = max_compress_ratio * (2 if cp_size > 1 else 1)
+        pad_size = max(pad_size, local_seqlen_multiple * cp_size)
+    return (max_seq_len + pad_size - 1) // pad_size * pad_size
+
+
+def get_scheduling_lengths(rollout_data: RolloutBatch) -> list[int]:
+    student_lengths = rollout_data["total_lengths"]
+    teacher_lengths = rollout_data.get("opsd_teacher_total_lengths")
+    if teacher_lengths is None:
+        return student_lengths
+    if len(student_lengths) != len(teacher_lengths):
+        raise ValueError(
+            "OPSD student and teacher sequence counts must match for scheduling, "
+            f"got student={len(student_lengths)} and teacher={len(teacher_lengths)}."
+        )
+    return [max(student_length, teacher_length) for student_length, teacher_length in zip(student_lengths, teacher_lengths, strict=True)]
+
+
 def _load_opsd_support(
     args: Namespace,
     rollout_data: RolloutBatch,
@@ -93,6 +116,11 @@ def get_rollout_data(
         rollout_data["rollout_mask_sums"] = torch.tensor(
             rollout_data["rollout_mask_sums"], dtype=torch.float32, device=torch.cuda.current_device()
         )
+    if "opsd_teacher_tokens" in rollout_data:
+        rollout_data["opsd_teacher_tokens"] = [
+            torch.as_tensor(t, dtype=torch.long, device=torch.cuda.current_device())
+            for t in rollout_data["opsd_teacher_tokens"]
+        ]
     if args.enable_witness:
         seq_witness_ids = rollout_data.pop("seq_witness_ids")
         rollout_data["witness_ids"] = [
@@ -112,18 +140,21 @@ def get_rollout_data(
         ]
 
     if args.qkv_format == "bshd":
-        # TODO: micro-batch wise dynamic, possibly move to @data.py:get_data_iterator
-        max_seq_len = max(rollout_data["total_lengths"])
-
-        # pad to reduce memory fragmentation and maybe make the computation faster
-        pad_size = parallel_state.tp.size * args.data_pad_size_multiplier
-        max_compress_ratio = max(args.compress_ratios) if args.compress_ratios else 0
-        if max_compress_ratio:
-            local_seqlen_multiple = max_compress_ratio * (2 if parallel_state.cp.size > 1 else 1)
-            pad_size = max(pad_size, local_seqlen_multiple * parallel_state.cp.size)
-        max_seq_len = (max_seq_len + pad_size - 1) // pad_size * pad_size
-
+        max_seq_len = _padded_max_seq_len(
+            args,
+            rollout_data["total_lengths"],
+            parallel_state.cp.size,
+            parallel_state.tp.size,
+        )
         rollout_data["max_seq_lens"] = [max_seq_len] * len(rollout_data["tokens"])
+        if "opsd_teacher_total_lengths" in rollout_data:
+            teacher_max_seq_len = _padded_max_seq_len(
+                args,
+                rollout_data["opsd_teacher_total_lengths"],
+                parallel_state.cp.size,
+                parallel_state.tp.size,
+            )
+            rollout_data["opsd_teacher_max_seq_lens"] = [teacher_max_seq_len] * len(rollout_data["opsd_teacher_tokens"])
 
     # Full-response SGLang OPD fields share rollout CP slicing but retain float32 precision.
     for key in ("rollout_log_probs", "teacher_log_probs", "opd_reverse_kl"):
@@ -181,6 +212,9 @@ def get_batch(
     qkv_format: str = "thd",
     get_position_ids: bool = False,
     allgather_cp: bool = False,
+    token_key: str = "tokens",
+    total_lengths_key: str = "total_lengths",
+    max_seq_lens_key: str = "max_seq_lens",
 ) -> dict[str, torch.Tensor | list[torch.Tensor] | None]:
     """
     Generate a CP-ready micro-batch with packed sequence parameters.
@@ -205,12 +239,18 @@ def get_batch(
 
     parallel_state = get_parallel_state()
 
-    assert "tokens" in keys
+    assert token_key in keys
     # get_batch consumes adapter_slots itself (per-adapter token counts below);
     # fetch it here so callers don't have to know. None for non-multi-LoRA runs.
     if "adapter_slots" not in keys:
         keys = [*keys, "adapter_slots"]
     batch = data_iterator.get_next(keys)
+    if token_key != "tokens":
+        batch["student_total_lengths"] = batch["total_lengths"]
+        batch["student_max_seq_lens"] = batch.get("max_seq_lens")
+        batch["tokens"] = batch[token_key]
+        batch["total_lengths"] = batch[total_lengths_key]
+        batch["max_seq_lens"] = batch.get(max_seq_lens_key)
 
     if "dynamic_global_batch_size" in data_iterator.rollout_data:
         batch["dynamic_global_batch_size"] = data_iterator.rollout_data["dynamic_global_batch_size"]
@@ -542,13 +582,16 @@ def get_data_iterator(
     else:
         assert args.max_tokens_per_gpu is not None
         # calculate the number of mirobatches for each step
-        samples = rollout_data["total_lengths"]
-        assert len(samples) == num_local_samples
+        scheduling_lengths = get_scheduling_lengths(rollout_data)
+        assert len(scheduling_lengths) == num_local_samples
         num_microbatches = []
         for i in range(num_steps_per_rollout):
             start, end = i * num_local_gbs, (i + 1) * num_local_gbs
             num_microbatches.append(
-                get_minimum_num_micro_batch_size(samples[start:end], args.max_tokens_per_gpu * cp_size)
+                get_minimum_num_micro_batch_size(
+                    scheduling_lengths[start:end],
+                    args.max_tokens_per_gpu * cp_size,
+                )
             )
 
         num_microbatches = torch.tensor(num_microbatches, dtype=torch.int, device=torch.cuda.current_device())
@@ -564,12 +607,11 @@ def get_data_iterator(
         num_microbatches = num_microbatches.tolist()
 
         # balance the each micro batch
-        samples = rollout_data["total_lengths"]
         # balance the number of mirobatches across steps
         micro_batch_indices = []
         for i, num_mbs in enumerate(num_microbatches):
             start, end = i * num_local_gbs, (i + 1) * num_local_gbs
-            samples = rollout_data["total_lengths"][start:end]
+            samples = scheduling_lengths[start:end]
             partitions = get_seqlen_balanced_partitions(samples, num_mbs, equal_size=False)
             for j in range(num_mbs):
                 for k in range(len(partitions[j])):

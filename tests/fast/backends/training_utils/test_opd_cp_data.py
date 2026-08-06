@@ -150,6 +150,15 @@ def test_multimodal_cp_reslices_precomputed_opd_reverse_kl(monkeypatch: pytest.M
     assert gathered_keys[0] is rollout_data["opd_reverse_kl"][0]
 
 
+def test_opsd_dynamic_batch_scheduling_uses_larger_student_or_teacher_sequence() -> None:
+    rollout_data = {
+        "total_lengths": [10, 40, 30],
+        "opsd_teacher_total_lengths": [25, 20, 35],
+    }
+
+    assert data_utils.get_scheduling_lengths(rollout_data) == [25, 40, 35]
+
+
 @pytest.mark.parametrize("support_key", ["opsd_teacher_token_ids", "opsd_teacher_scores"])
 def test_opsd_rollout_data_rejects_partial_compact_support(
     monkeypatch: pytest.MonkeyPatch,

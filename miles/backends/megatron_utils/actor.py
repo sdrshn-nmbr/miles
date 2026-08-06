@@ -45,6 +45,7 @@ from ..training_utils.loss import (
     get_values,
     log_train_advantage_computation_event,
 )
+from ..training_utils.opsd_teacher import get_opsd_teacher_support
 from ..training_utils.parallel import get_parallel_state
 from ..training_utils.replay_data import fill_replay_data, register_replay_list_sequential
 from .checkpoint import load_checkpoint
@@ -94,13 +95,20 @@ class MegatronTrainRayActor(TrainRayActor):
         role: str,
         *,
         with_ref: bool = False,
-        with_opd_teacher: bool = False,
         recv_ckpt_src_rank: int | None = None,
         indep_dp_info: IndepDPInfo,
     ) -> int | None:
         monkey_patch_torch_dist()
 
-        super().init(args, role, with_ref, with_opd_teacher=with_opd_teacher)
+        super().init(args, role, with_ref)
+        self._is_opsd = args.loss_type == "opsd_loss"
+        self._is_megatron_opsd = self._is_opsd and args.opsd_type == "megatron"
+        self._teacher_load: str | None = None
+        if role == "actor":
+            if self._is_megatron_opsd:
+                self._teacher_load = args.opsd_teacher_load
+            elif args.use_opd and args.opd_type == "megatron":
+                self._teacher_load = args.opd_teacher_load
 
         for m in all_replay_managers:
             m.register_replay_list_func = register_replay_list_sequential
@@ -236,9 +244,8 @@ class MegatronTrainRayActor(TrainRayActor):
         if with_ref:
             self.load_other_checkpoint("ref", args.ref_load)
 
-        # Load teacher model for Megatron-based on-policy distillation
-        if with_opd_teacher:
-            self.load_other_checkpoint("teacher", args.opd_teacher_load)
+        if self._teacher_load is not None:
+            self.load_other_checkpoint("teacher", self._teacher_load)
 
         if self.args.keep_old_actor:
             # Load old_actor checkpoint
@@ -343,7 +350,7 @@ class MegatronTrainRayActor(TrainRayActor):
     @property
     def _enable_weight_backup(self) -> bool:
         """Weight backup is only needed for CPU-side model switching or colocated tensor weight sync."""
-        return self.with_ref or self.with_opd_teacher or self.args.keep_old_actor or self.args.colocate
+        return self.with_ref or self._teacher_load is not None or self.args.keep_old_actor or self.args.colocate
 
     def _switch_model(self, target_tag: str) -> None:
         if not self._enable_weight_backup:
@@ -492,6 +499,23 @@ class MegatronTrainRayActor(TrainRayActor):
                 )
 
         with inverse_timer("train_wait"), timer("train"):
+            if self._is_megatron_opsd:
+                self._set_replay_stage("fallthrough")
+                self._switch_model("teacher")
+                try:
+                    teacher_support = forward_only(
+                        get_opsd_teacher_support,
+                        self.args,
+                        self.model,
+                        data_iterator,
+                        num_microbatches,
+                        rollout_id=rollout_id,
+                        sequence_mode="opsd_teacher",
+                    )
+                finally:
+                    self._switch_model("actor")
+                rollout_data.update(teacher_support)
+
             if self.args.compute_advantages_and_returns:
                 if "ref" in self.weights_backuper.backup_tags:
                     self._set_replay_stage("fallthrough")
@@ -806,36 +830,28 @@ class MegatronTrainRayActor(TrainRayActor):
 
     @with_logs
     def load_other_checkpoint(self, model_tag: str, path: str) -> None:
-        old_args = self.args.load, self.args.no_load_optim, self.args.no_load_rng, self.args.finetune
-        self.args.load = path
-        self.args.no_load_optim = True
-        self.args.no_load_rng = True
-        self.args.finetune = True
+        ckpt_step = None
+        if model_tag == "ref":
+            ckpt_step = self.args.ref_ckpt_step
+        elif model_tag == "teacher":
+            ckpt_step = self.args.opsd_teacher_ckpt_step if self._is_opsd else self.args.opd_teacher_ckpt_step
+        overrides = {
+            "load": path,
+            "no_load_optim": True,
+            "no_load_rng": True,
+            "finetune": True,
+        }
+        if ckpt_step is not None:
+            overrides["ckpt_step"] = ckpt_step
 
-        # load_checkpoint reads self.args.ckpt_step to pick which iteration to load.
-        # Temporarily override it for ref/teacher loads, then restore after the load below.
-        if model_tag == "ref" and self.args.ref_ckpt_step is not None:
-            old_ckpt_step = self.args.ckpt_step
-            self.args.ckpt_step = self.args.ref_ckpt_step
-
-        if model_tag == "teacher" and self.args.opd_teacher_ckpt_step is not None:
-            old_ckpt_step = self.args.ckpt_step
-            self.args.ckpt_step = self.args.opd_teacher_ckpt_step
-
-        _, _ = load_checkpoint(
-            self.model,
-            None,
-            None,
-            checkpointing_context={},
-            skip_load_to_model_and_opt=False,
-        )
-        self.args.load, self.args.no_load_optim, self.args.no_load_rng, self.args.finetune = old_args
-
-        if model_tag == "ref" and self.args.ref_ckpt_step is not None:
-            self.args.ckpt_step = old_ckpt_step
-
-        if model_tag == "teacher" and self.args.opd_teacher_ckpt_step is not None:
-            self.args.ckpt_step = old_ckpt_step
+        with inplace_modify_args(self.args, overrides):
+            load_checkpoint(
+                self.model,
+                None,
+                None,
+                checkpointing_context={},
+                skip_load_to_model_and_opt=False,
+            )
 
         self.weights_backuper.backup(model_tag)
         self._active_model_tag = model_tag

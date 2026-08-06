@@ -9,6 +9,7 @@ from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
+from typing import Literal
 
 import torch
 from megatron.core import mpu
@@ -247,6 +248,81 @@ def should_disable_forward_pre_hook(args: Namespace) -> bool:
 # Forward-only inference
 # ---------------------------------------------------------------------------
 
+ForwardSequenceMode = Literal["student", "opsd_teacher"]
+
+
+def _get_forward_only_batch(
+    data_iterator: DataIterator,
+    args: Namespace,
+    sequence_mode: ForwardSequenceMode,
+) -> dict:
+    token_key = "tokens"
+    total_lengths_key = "total_lengths"
+    max_seq_lens_key = "max_seq_lens"
+    allgather_cp = args.allgather_cp
+    if sequence_mode == "student":
+        keys = [
+            "tokens",
+            "loss_masks",
+            "multimodal_train_inputs",
+            "total_lengths",
+            "response_lengths",
+            "max_seq_lens",
+            "witness_ids",
+        ]
+    else:
+        keys = [
+            "opsd_teacher_tokens",
+            "loss_masks",
+            "opsd_teacher_total_lengths",
+            "total_lengths",
+            "response_lengths",
+            "opsd_teacher_max_seq_lens",
+            "max_seq_lens",
+        ]
+        token_key = "opsd_teacher_tokens"
+        total_lengths_key = "opsd_teacher_total_lengths"
+        max_seq_lens_key = "opsd_teacher_max_seq_lens"
+        allgather_cp = False
+
+    return get_batch(
+        data_iterator,
+        keys,
+        args.data_pad_size_multiplier,
+        args.qkv_format,
+        allgather_cp=allgather_cp,
+        token_key=token_key,
+        total_lengths_key=total_lengths_key,
+        max_seq_lens_key=max_seq_lens_key,
+    )
+
+
+def _get_forward_only_callback(
+    f: Callable[..., dict[str, list[torch.Tensor]]],
+    args: Namespace,
+    batch: dict,
+    sequence_mode: ForwardSequenceMode,
+) -> Callable[[torch.Tensor], dict[str, list[torch.Tensor]]]:
+    callback_kwargs = {
+        "args": args,
+        "unconcat_tokens": batch["unconcat_tokens"],
+        "response_lengths": batch["response_lengths"],
+    }
+    if sequence_mode == "student":
+        callback_kwargs.update(
+            total_lengths=batch["total_lengths"],
+            with_entropy=args.use_rollout_entropy,
+            max_seq_lens=batch.get("max_seq_lens"),
+        )
+    else:
+        callback_kwargs.update(
+            teacher_total_lengths=batch["total_lengths"],
+            student_total_lengths=batch["student_total_lengths"],
+            teacher_max_seq_lens=batch.get("max_seq_lens"),
+            student_max_seq_lens=batch.get("student_max_seq_lens"),
+        )
+    return partial(f, **callback_kwargs)
+
 
 @torch.no_grad()
 def forward_only(
@@ -257,6 +333,7 @@ def forward_only(
     num_microbatches: Sequence[int],
     rollout_id: int,
     store_prefix: str = "",
+    sequence_mode: ForwardSequenceMode = "student",
 ) -> dict[str, list[torch.Tensor]]:
     """Run forward passes only and collect non-loss outputs (e.g., logprobs).
 
@@ -304,27 +381,9 @@ def forward_only(
 
         assert not return_schedule_plan, "forward_only step should never return schedule plan"
 
-        # Get the batch.
-        batch = get_batch(
-            data_iterator,
-            [
-                "tokens",
-                "loss_masks",
-                "multimodal_train_inputs",
-                "total_lengths",
-                "response_lengths",
-                "max_seq_lens",
-                "witness_ids",
-            ],
-            args.data_pad_size_multiplier,
-            args.qkv_format,
-            allgather_cp=args.allgather_cp,
-        )
-        unconcat_tokens = batch["unconcat_tokens"]
+        batch = _get_forward_only_batch(data_iterator, args, sequence_mode)
         tokens = batch["tokens"]
         packed_seq_params = get_packed_seq_params(batch, args)
-        total_lengths = batch["total_lengths"]
-        response_lengths = batch["response_lengths"]
 
         if "adapter_token_counts" in batch:
             from megatron.bridge.peft.multi_lora_layers import set_tokens_per_adapter_slot
@@ -338,19 +397,11 @@ def forward_only(
             labels=None,
             packed_seq_params=packed_seq_params,
             loss_mask=batch["full_loss_masks"],
-            **(filter_keys(batch, ["witness_ids"]) if args.enable_witness else {}),
-            **(batch["multimodal_train_inputs"] if batch["multimodal_train_inputs"] is not None else {}),
+            **(filter_keys(batch, ["witness_ids"]) if sequence_mode == "student" and args.enable_witness else {}),
+            **(batch["multimodal_train_inputs"] if sequence_mode == "student" and batch["multimodal_train_inputs"] is not None else {}),
         )
 
-        return output_tensor, partial(
-            f,
-            args=args,
-            unconcat_tokens=unconcat_tokens,
-            total_lengths=total_lengths,
-            response_lengths=response_lengths,
-            with_entropy=args.use_rollout_entropy,
-            max_seq_lens=batch.get("max_seq_lens", None),
-        )
+        return output_tensor, _get_forward_only_callback(f, args, batch, sequence_mode)
 
     # Turn on evaluation mode which disables dropout.
     for model_module in model:
@@ -570,7 +621,6 @@ def train_one_step(
         decoder_seq_length=args.decoder_seq_length,
         forward_only=False,
     )
-
     outcome = TrainStepOutcome.NORMAL
     grad_norm = 0.0
     valid_step = True
