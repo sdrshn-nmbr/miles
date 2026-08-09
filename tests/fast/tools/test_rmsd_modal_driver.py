@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.rmsd_modal_driver import _dataset_args, _verify_sparse_scoring
+from tools.rmsd_modal_driver import _dataset_args, _training_batch_size, _verify_sparse_scoring
 from tools.rmsd_process import stop_process, tailscale_proxy
 
 
@@ -21,6 +21,19 @@ def test_gsm8k_uses_chat_mode_with_a_bounded_response(tmp_path: Path):
     assert eval_interval == 8
     assert num_rollout == 32
     assert response_length == 768
+
+
+@pytest.mark.parametrize(
+    ("selector", "smoke", "expected"),
+    [
+        ("judge", True, 1),
+        ("judge", False, 8),
+        ("top_t", True, 8),
+        ("all", True, 8),
+    ],
+)
+def test_judge_smoke_has_a_structural_single_request_bound(selector, smoke, expected):
+    assert _training_batch_size(selector, smoke) == expected
 
 
 def test_sparse_teacher_scoring_matches_flat_union():

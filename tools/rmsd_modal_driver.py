@@ -174,6 +174,10 @@ def _dataset_args(dataset: str, run_dir: Path, *, smoke: bool) -> tuple[str, int
     )
 
 
+def _training_batch_size(selector: str, smoke: bool) -> int:
+    return 1 if selector == "judge" and smoke else 8
+
+
 def execute(
     selector: str,
     dataset: str,
@@ -190,6 +194,7 @@ def execute(
         run_dir,
         smoke=smoke,
     )
+    training_batch_size = _training_batch_size(selector, smoke)
     num_rollout = default_rollouts if num_rollout is None else num_rollout
     save_interval = num_rollout if smoke else eval_interval
     save_path = run_dir / "checkpoints"
@@ -261,11 +266,11 @@ def execute(
         "--rollout-shuffle "
         f"--num-rollout {num_rollout} "
         "--rollout-seed 42 "
-        "--rollout-batch-size 8 "
+        f"--rollout-batch-size {training_batch_size} "
         "--n-samples-per-prompt 1 "
         f"--rollout-max-response-len {response_length} "
         "--rollout-temperature 1 "
-        "--global-batch-size 8 "
+        f"--global-batch-size {training_batch_size} "
         "--loss-type rmsd_loss "
         "--disable-compute-advantages-and-returns "
         f"--rmsd-selector {selector} "
