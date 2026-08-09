@@ -9,7 +9,7 @@ from typing import Any
 import torch
 import torch.distributed as dist
 import torch.distributed.checkpoint as dcp
-from torch.distributed.checkpoint.state_dict import get_state_dict, set_state_dict
+from torch.distributed.checkpoint.state_dict import StateDictOptions, get_state_dict, set_state_dict
 from torch.distributed.checkpoint.stateful import Stateful
 
 logger = logging.getLogger(__name__)
@@ -32,17 +32,30 @@ class ModelState(Stateful):
 class OptimizerState(Stateful):
     """Wrapper for optimizer state only."""
 
-    def __init__(self, model, optimizer):
+    def __init__(self, model, optimizer, parameter_names: set[str] | None = None):
         self.model = model
         self.optimizer = optimizer
+        self.parameter_names = parameter_names
 
     def state_dict(self):
-        _, optimizer_state_dict = get_state_dict(self.model, optimizers=self.optimizer)
+        options = StateDictOptions(strict=self.parameter_names is None)
+        _, optimizer_state_dict = get_state_dict(self.model, optimizers=self.optimizer, options=options)
+        if self.parameter_names is not None:
+            optimizer_state_dict["state"] = {
+                name: value
+                for name, value in optimizer_state_dict["state"].items()
+                if name in self.parameter_names
+            }
         return {"optim": optimizer_state_dict}
 
     def load_state_dict(self, state_dict):
+        options = StateDictOptions(strict=self.parameter_names is None)
         set_state_dict(
-            self.model, optimizers=self.optimizer, model_state_dict=None, optim_state_dict=state_dict["optim"]
+            self.model,
+            optimizers=self.optimizer,
+            model_state_dict=None,
+            optim_state_dict=state_dict["optim"],
+            options=options,
         )
 
 
@@ -73,6 +86,16 @@ def _write_checkpoint_metadata(path: Path, metadata: dict[str, Any]) -> None:
     tmp_path = path.with_suffix(path.suffix + ".tmp")
     tmp_path.write_text(json.dumps(metadata, indent=2, sort_keys=True))
     tmp_path.replace(path)
+
+
+def _optimizer_parameter_names(path: Path) -> set[str]:
+    prefix = "optim_state.optim.state."
+    metadata = dcp.FileSystemReader(path).read_metadata()
+    return {
+        key.removeprefix(prefix).rsplit(".", 1)[0]
+        for key in metadata.state_dict_metadata
+        if key.startswith(prefix)
+    }
 
 
 def load(actor: Any) -> dict[str, Any] | None:
@@ -122,7 +145,11 @@ def load(actor: Any) -> dict[str, Any] | None:
     # Load optimizer state (optional)
     load_optimizer = not getattr(actor.args, "no_load_optim", False) and hasattr(actor, "optimizer")
     if load_optimizer and optimizer_dir.exists():
-        optimizer_state = OptimizerState(actor.model, actor.optimizer)
+        optimizer_state = OptimizerState(
+            actor.model,
+            actor.optimizer,
+            parameter_names=_optimizer_parameter_names(optimizer_dir),
+        )
         optim_state_dict = {"optim_state": optimizer_state}
         try:
             dcp.load(state_dict=optim_state_dict, checkpoint_id=str(optimizer_dir))
