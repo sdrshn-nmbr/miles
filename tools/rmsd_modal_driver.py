@@ -143,6 +143,7 @@ def execute(
     save_interval = num_rollout if smoke else eval_interval
     save_path = run_dir / "checkpoints"
     save_sentinel = run_dir / "save-now"
+    load_args = f"--load {save_path} " if (save_path / "latest_checkpointed_iteration.txt").is_file() else ""
 
     visible_gpus = os.environ.get("CUDA_VISIBLE_DEVICES", "0,1").split(",")
     if len(visible_gpus) != 2:
@@ -244,6 +245,7 @@ def execute(
         "--attn-implementation flash_attention_3 "
         "--use-dynamic-batch-size "
         "--max-tokens-per-gpu 4096 "
+        f"{load_args}"
         f"--save {save_path} "
         f"--save-interval {save_interval} "
         f"--save-trigger-sentinel {save_sentinel} "
