@@ -1,5 +1,6 @@
 import argparse
 import json
+import math
 import multiprocessing
 import os
 import shlex
@@ -7,6 +8,8 @@ import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
+from urllib.request import Request, urlopen
 
 import polars as pl
 from ray.job_submission import JobStatus, JobSubmissionClient
@@ -14,6 +17,7 @@ from sglang_router.launch_router import RouterArgs
 
 from tests.e2e.sglang.utils.sglang_server import SGLangServer, start_sglang_server
 
+from miles.rollout.on_policy_distillation import _input_logprob_maps, _score_payload
 import miles.utils.external_utils.command_utils as U
 from miles.utils.http_utils import run_router, wait_for_server_ready
 
@@ -30,6 +34,47 @@ CHAT_TEMPLATE_ARGS = (
     "--apply-chat-template-kwargs '{\"enable_thinking\": false}' "
     "--rmsd-teacher-chat-template-kwargs '{\"enable_thinking\": false}' "
 )
+
+
+def _verify_sparse_scoring(post_json: Callable[[dict[str, Any]], dict[str, Any]]) -> float:
+    input_ids = [101, 102, 103, 104]
+    position_ids = [[], [11, 12], [13, 14], [15, 16]]
+    sparse = post_json(_score_payload(input_ids, token_ids_positions=position_ids))
+    union = sorted({token_id for ids in position_ids for token_id in ids})
+    flat = post_json(_score_payload(input_ids, token_ids=union))
+    sparse_maps = _input_logprob_maps(sparse, "input_token_ids_logprobs", response_length=3)
+    flat_maps = _input_logprob_maps(flat, "input_token_ids_logprobs", response_length=3)
+
+    max_error = 0.0
+    for position, (expected_ids, sparse_values, flat_values) in enumerate(
+        zip(position_ids[1:], sparse_maps, flat_maps, strict=True),
+        start=1,
+    ):
+        if set(sparse_values) != set(expected_ids):
+            raise RuntimeError(
+                f"SGLang sparse scoring parity failed at position {position}: "
+                f"expected token ids {expected_ids}, got {sorted(sparse_values)}."
+            )
+        for token_id in expected_ids:
+            error = abs(sparse_values[token_id] - flat_values[token_id])
+            max_error = max(max_error, error)
+            if not math.isclose(sparse_values[token_id], flat_values[token_id], rel_tol=0, abs_tol=1e-6):
+                raise RuntimeError(
+                    f"SGLang sparse scoring parity failed at position {position}, token {token_id}: "
+                    f"absolute error {error}."
+                )
+    return max_error
+
+
+def _post_teacher(payload: dict[str, Any]) -> dict[str, Any]:
+    request = Request(
+        f"http://{TEACHER_HOST}:{TEACHER_PORT}/generate",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urlopen(request, timeout=180) as response:
+        return json.load(response)
 
 
 def _run_training_job(train_args: str, launch_teacher: Callable[[], None], log_path: Path) -> None:
@@ -181,6 +226,8 @@ def execute(
                     "qwen3",
                 ],
             )
+            max_error = _verify_sparse_scoring(_post_teacher)
+            print(f"SGLang sparse-vs-flat scoring parity passed: max_abs_error={max_error:.3e}", flush=True)
         finally:
             os.environ["CUDA_VISIBLE_DEVICES"] = student_gpu
 

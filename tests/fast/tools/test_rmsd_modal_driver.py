@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.rmsd_modal_driver import _dataset_args
+from tools.rmsd_modal_driver import _dataset_args, _verify_sparse_scoring
 from tools.rmsd_process import stop_process, tailscale_proxy
 
 
@@ -21,6 +21,41 @@ def test_gsm8k_uses_chat_mode_with_a_bounded_response(tmp_path: Path):
     assert eval_interval == 8
     assert num_rollout == 32
     assert response_length == 768
+
+
+def test_sparse_teacher_scoring_matches_flat_union():
+    payloads = []
+
+    def post(payload):
+        payloads.append(payload)
+        requested = payload.get("token_ids_logprob_positions")
+        if requested is None:
+            union = payload["token_ids_logprob"]
+            requested = [[]] + [union] * 3
+        values = [None]
+        for position, token_ids in enumerate(requested[1:], start=1):
+            values.append([[-position - token_id / 100, token_id, ""] for token_id in token_ids])
+        return {"meta_info": {"input_token_ids_logprobs": values}}
+
+    max_error = _verify_sparse_scoring(post)
+
+    assert max_error == 0
+    assert "token_ids_logprob_positions" in payloads[0]
+    assert "token_ids_logprob" in payloads[1]
+
+
+def test_sparse_teacher_scoring_rejects_a_value_mismatch():
+    calls = 0
+
+    def post(payload):
+        nonlocal calls
+        calls += 1
+        offset = 1 if calls == 1 else 0
+        values = [None] + [[[-token_id + offset, token_id, ""] for token_id in [11, 12, 13, 14, 15, 16]]] * 3
+        return {"meta_info": {"input_token_ids_logprobs": values}}
+
+    with pytest.raises(RuntimeError, match="parity failed"):
+        _verify_sparse_scoring(post)
 
 
 def test_stop_process_kills_a_daemon_that_ignores_terminate():
