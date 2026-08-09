@@ -26,6 +26,10 @@ TEACHER_HOST = "127.0.0.1"
 TEACHER_PORT = 13141
 ROUTER_HOST = "127.0.0.1"
 ROUTER_PORT = 13503
+CHAT_TEMPLATE_ARGS = (
+    "--apply-chat-template-kwargs '{\"enable_thinking\": false}' "
+    "--rmsd-teacher-chat-template-kwargs '{\"enable_thinking\": false}' "
+)
 
 
 def _run_training_job(train_args: str, launch_teacher: Callable[[], None], log_path: Path) -> None:
@@ -62,8 +66,9 @@ def _run_training_job(train_args: str, launch_teacher: Callable[[], None], log_p
             "no_proxy": "127.0.0.1",
         }
     }
-    if judge_token := os.environ.get("RMSD_JUDGE_TOKEN"):
-        runtime_env["env_vars"]["RMSD_JUDGE_TOKEN"] = judge_token
+    for variable in ("RMSD_JUDGE_TOKEN", "RMSD_JUDGE_PROXY_URL"):
+        if value := os.environ.get(variable):
+            runtime_env["env_vars"][variable] = value
     client = JobSubmissionClient("http://127.0.0.1:8265")
     job_id = f"rmsd-{uuid.uuid4().hex[:12]}"
     client.submit_job(
@@ -103,8 +108,7 @@ def _dataset_args(dataset: str, run_dir: Path, *, smoke: bool) -> tuple[str, int
                 eval_path.write_text("".join(source.read_text().splitlines(keepends=True)[:8]))
         return (
             f"--prompt-data {DATA_ROOT}/rmsd/pinapple_train.jsonl --input-key prompt --label-key label --apply-chat-template "
-            "--apply-chat-template-kwargs '{\"enable_thinking\": false}' "
-            "--rmsd-teacher-chat-template-kwargs '{\"enable_thinking\": false}' "
+            f"{CHAT_TEMPLATE_ARGS}"
             f"--rm-type pinapple --eval-prompt-data pinapple {eval_path} ",
             1 if smoke else 25,
             100,
@@ -116,10 +120,12 @@ def _dataset_args(dataset: str, run_dir: Path, *, smoke: bool) -> tuple[str, int
     if not eval_path.exists():
         pl.read_parquet(DATA_ROOT / "gsm8k/test.parquet").head(eval_size).write_parquet(eval_path)
     return (
-        f"--prompt-data {DATA_ROOT}/gsm8k/train.parquet --input-key messages --label-key label --apply-chat-template --rm-type math --eval-prompt-data gsm8k {eval_path} ",
+        f"--prompt-data {DATA_ROOT}/gsm8k/train.parquet --input-key messages --label-key label --apply-chat-template "
+        f"{CHAT_TEMPLATE_ARGS}"
+        f"--rm-type math --eval-prompt-data gsm8k {eval_path} ",
         1 if smoke else 8,
         32,
-        1024,
+        768,
     )
 
 

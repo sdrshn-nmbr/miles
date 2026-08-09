@@ -1,8 +1,10 @@
+import asyncio
+
 import httpx
 import pytest
 from tests.ci.ci_register import register_cpu_ci
 
-from tools.rmsd_judge_server import SelectionService, create_app
+from tools.rmsd_judge_server import CodexAppServerSelector, SelectionRequest, SelectionService, create_app
 
 register_cpu_ci(est_time=30, suite="stage-a-cpu")
 
@@ -53,6 +55,34 @@ async def test_authenticated_endpoint_caches_identical_requests():
     assert first.json()["results"][0]["cache_hit"] is False
     assert second.json()["results"][0]["cache_hit"] is True
     assert len(selector.calls) == 1
+
+
+async def test_concurrent_identical_requests_share_one_selector_call():
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class BlockingSelector:
+        calls = 0
+
+        async def select(self, requests):
+            self.calls += 1
+            started.set()
+            await release.wait()
+            return [[3]]
+
+    selector = BlockingSelector()
+    service = SelectionService(selector=selector, model="gpt-5.6-terra", prompt_version="test")
+    first = asyncio.create_task(service.select_batch([_request()]))
+    await started.wait()
+    second = asyncio.create_task(service.select_batch([_request()]))
+    await asyncio.sleep(0)
+    release.set()
+
+    first_result, second_result = await asyncio.gather(first, second)
+
+    assert selector.calls == 1
+    assert first_result[0].cache_hit is False
+    assert second_result[0].cache_hit is True
 
 
 async def test_endpoint_rejects_missing_or_wrong_bearer_token():
@@ -112,3 +142,51 @@ async def test_endpoint_rejects_more_than_eight_requests():
         )
 
     assert response.status_code == 422
+
+
+async def test_codex_selector_discards_a_failed_process_before_service_retry(monkeypatch):
+    class Process:
+        returncode = None
+        terminated = False
+
+        def terminate(self):
+            self.terminated = True
+
+        async def wait(self):
+            self.returncode = 0
+
+    selector = CodexAppServerSelector(model="gpt-5.6-terra", prompt_version="test")
+    process = Process()
+    selector._process = process
+
+    async def start():
+        return None
+
+    async def request(method, params):
+        raise RuntimeError("transport failed")
+
+    monkeypatch.setattr(selector, "_start", start)
+    monkeypatch.setattr(selector, "_request", request)
+
+    with pytest.raises(RuntimeError, match="transport failed"):
+        await selector.select([SelectionRequest.model_validate(_request())])
+
+    assert process.terminated
+    assert selector._process is None
+    selector._temporary_directory.cleanup()
+
+
+async def test_codex_selector_detaches_process_when_termination_races_with_exit():
+    class Process:
+        returncode = None
+
+        def terminate(self):
+            raise ProcessLookupError
+
+    selector = CodexAppServerSelector(model="gpt-5.6-terra", prompt_version="test")
+    selector._process = Process()
+
+    await selector._stop_process()
+
+    assert selector._process is None
+    selector._temporary_directory.cleanup()

@@ -105,6 +105,7 @@ class SelectionService:
         self._prompt_version = prompt_version
         self._cache_size = cache_size
         self._cache: OrderedDict[str, list[int]] = OrderedDict()
+        self._lock = asyncio.Lock()
 
     def _cache_key(self, request: SelectionRequest) -> str:
         value = {
@@ -115,6 +116,10 @@ class SelectionService:
         return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
     async def select_batch(self, requests: Sequence[SelectionRequest | dict[str, Any]]) -> list[SelectionResult]:
+        async with self._lock:
+            return await self._select_batch(requests)
+
+    async def _select_batch(self, requests: Sequence[SelectionRequest | dict[str, Any]]) -> list[SelectionResult]:
         parsed = [request if isinstance(request, SelectionRequest) else SelectionRequest.model_validate(request) for request in requests]
         results: list[SelectionResult | None] = [None] * len(parsed)
         misses: list[SelectionRequest] = []
@@ -295,58 +300,91 @@ class CodexAppServerSelector:
             },
         }
 
+    async def _select(self, requests: Sequence[SelectionRequest]) -> list[list[int]]:
+        await self._start()
+        thread_response = await self._request(
+            "thread/start",
+            {
+                "model": self._model,
+                "cwd": self._temporary_directory.name,
+                "approvalPolicy": "never",
+                "sandbox": "read-only",
+                "ephemeral": True,
+                "baseInstructions": "You are a deterministic semantic token selector. Never call tools.",
+            },
+        )
+        thread_id = thread_response["thread"]["id"]
+        turn_response = await self._request(
+            "turn/start",
+            {
+                "threadId": thread_id,
+                "effort": "low",
+                "input": [{"type": "text", "text": self._prompt(requests)}],
+                "outputSchema": self._output_schema(len(requests)),
+            },
+        )
+        turn_id = turn_response["turn"]["id"]
+        final_text = None
+        while True:
+            message = await self._read()
+            params = message.get("params", {})
+            if message.get("method") == "item/completed" and params.get("turnId") == turn_id:
+                item = params.get("item", {})
+                if item.get("type") == "agentMessage":
+                    final_text = item.get("text")
+            if message.get("method") == "turn/completed" and params.get("turn", {}).get("id") == turn_id:
+                turn = params["turn"]
+                if turn.get("status") != "completed":
+                    raise RuntimeError(f"Codex RMSD judge turn failed: {turn.get('error')}")
+                if final_text is None:
+                    messages = [item.get("text") for item in turn.get("items", []) if item.get("type") == "agentMessage"]
+                    final_text = messages[-1] if messages else None
+                break
+        if final_text is None:
+            raise ValueError("Codex RMSD judge completed without an agent message.")
+        payload = json.loads(final_text)
+        return [result["selected_positions"] for result in payload["results"]]
+
+    async def _stop_process(self) -> None:
+        process = self._process
+        stderr_task = self._stderr_task
+        self._process = None
+        self._stderr_task = None
+        try:
+            if process is not None and process.returncode is None:
+                try:
+                    process.terminate()
+                except ProcessLookupError:
+                    pass
+                else:
+                    try:
+                        await asyncio.wait_for(process.wait(), timeout=10)
+                    except TimeoutError:
+                        try:
+                            process.kill()
+                        except ProcessLookupError:
+                            pass
+                        else:
+                            await asyncio.wait_for(process.wait(), timeout=10)
+        finally:
+            if stderr_task is not None:
+                if not stderr_task.done():
+                    stderr_task.cancel()
+                await asyncio.gather(stderr_task, return_exceptions=True)
+
     async def select(self, requests: Sequence[SelectionRequest]) -> list[list[int]]:
         async with self._lock:
-            await self._start()
-            thread_response = await self._request(
-                "thread/start",
-                {
-                    "model": self._model,
-                    "cwd": self._temporary_directory.name,
-                    "approvalPolicy": "never",
-                    "sandbox": "read-only",
-                    "ephemeral": True,
-                    "baseInstructions": "You are a deterministic semantic token selector. Never call tools.",
-                },
-            )
-            thread_id = thread_response["thread"]["id"]
-            turn_response = await self._request(
-                "turn/start",
-                {
-                    "threadId": thread_id,
-                    "effort": "low",
-                    "input": [{"type": "text", "text": self._prompt(requests)}],
-                    "outputSchema": self._output_schema(len(requests)),
-                },
-            )
-            turn_id = turn_response["turn"]["id"]
-            final_text = None
-            while True:
-                message = await self._read()
-                params = message.get("params", {})
-                if message.get("method") == "item/completed" and params.get("turnId") == turn_id:
-                    item = params.get("item", {})
-                    if item.get("type") == "agentMessage":
-                        final_text = item.get("text")
-                if message.get("method") == "turn/completed" and params.get("turn", {}).get("id") == turn_id:
-                    turn = params["turn"]
-                    if turn.get("status") != "completed":
-                        raise RuntimeError(f"Codex RMSD judge turn failed: {turn.get('error')}")
-                    if final_text is None:
-                        messages = [item.get("text") for item in turn.get("items", []) if item.get("type") == "agentMessage"]
-                        final_text = messages[-1] if messages else None
-                    break
-            if final_text is None:
-                raise ValueError("Codex RMSD judge completed without an agent message.")
-            payload = json.loads(final_text)
-            return [result["selected_positions"] for result in payload["results"]]
+            try:
+                return await self._select(requests)
+            except BaseException:
+                try:
+                    await self._stop_process()
+                except BaseException:
+                    logger.exception("Failed to reset the Codex app-server after a judge error.")
+                raise
 
     async def close(self) -> None:
-        if self._process is not None and self._process.returncode is None:
-            self._process.terminate()
-            await self._process.wait()
-        if self._stderr_task is not None:
-            await self._stderr_task
+        await self._stop_process()
         self._temporary_directory.cleanup()
 
 

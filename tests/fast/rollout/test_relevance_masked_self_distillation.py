@@ -138,6 +138,23 @@ async def test_judge_batcher_releases_every_future_when_a_batch_fails():
     assert all(str(result) == "failed batch of 4" for result in results)
 
 
+async def test_judge_batcher_accepts_a_new_wave_after_draining():
+    calls = []
+
+    async def send_batch(requests):
+        calls.append(requests)
+        return [JudgeResult([request["position"]], 0.01, False, 0) for request in requests]
+
+    batcher = JudgeBatcher(send_batch=send_batch, batch_size=8, wait_seconds=0)
+
+    first = await batcher.select(position=1)
+    second = await batcher.select(position=2)
+
+    assert first.selected_positions == [1]
+    assert second.selected_positions == [2]
+    assert len(calls) == 2
+
+
 async def test_judge_http_error_does_not_expose_bearer_token(monkeypatch):
     token = "private-token"
 
@@ -171,6 +188,55 @@ async def test_judge_http_error_does_not_expose_bearer_token(monkeypatch):
         await _send_judge_batch(Namespace(rmsd_judge_url="https://judge.test/v1/select"), [{}])
 
     assert token not in str(error.value)
+
+
+async def test_judge_request_uses_configured_proxy(monkeypatch):
+    seen = {}
+
+    class FakeResponse:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def raise_for_status(self):
+            return None
+
+        async def json(self):
+            return {
+                "results": [
+                    {
+                        "selected_positions": [2],
+                        "latency_seconds": 0.1,
+                        "cache_hit": False,
+                        "retries": 0,
+                    }
+                ]
+            }
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def post(self, *args, **kwargs):
+            seen.update(kwargs)
+            return FakeResponse()
+
+    monkeypatch.setenv("RMSD_JUDGE_TOKEN", "token")
+    monkeypatch.setenv("RMSD_JUDGE_PROXY_URL", "http://127.0.0.1:1080")
+    monkeypatch.setattr(
+        "miles.rollout.relevance_masked_self_distillation.aiohttp.ClientSession",
+        lambda **kwargs: FakeSession(),
+    )
+
+    results = await _send_judge_batch(Namespace(rmsd_judge_url="https://judge.test/v1/select"), [{}])
+
+    assert seen["proxy"] == "http://127.0.0.1:1080"
+    assert results[0].selected_positions == [2]
 
 
 def test_score_payload_requests_student_support_at_each_response_position():

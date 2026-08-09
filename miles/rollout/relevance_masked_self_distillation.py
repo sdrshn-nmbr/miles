@@ -100,14 +100,14 @@ class JudgeBatcher:
         self._batch_size = batch_size
         self._wait_seconds = wait_seconds
         self._queue: asyncio.Queue[tuple[JudgeRequest, asyncio.Future[JudgeResult]]] = asyncio.Queue()
-        self._worker: asyncio.Task | None = None
+        self._drain_lock = asyncio.Lock()
 
     async def select(self, **request: Any) -> JudgeResult:
         loop = asyncio.get_running_loop()
         future = loop.create_future()
         await self._queue.put((request, future))
-        if self._worker is None or self._worker.done():
-            self._worker = asyncio.create_task(self._run())
+        async with self._drain_lock:
+            await self._run()
         return await future
 
     async def _run(self) -> None:
@@ -282,6 +282,7 @@ async def _send_judge_batch(args: Namespace, requests: list[JudgeRequest]) -> li
                 args.rmsd_judge_url,
                 json={"requests": requests},
                 headers={"Authorization": f"Bearer {token}"},
+                proxy=os.environ.get("RMSD_JUDGE_PROXY_URL"),
             ) as response:
                 response.raise_for_status()
                 payload = await response.json()

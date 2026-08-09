@@ -5,9 +5,12 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 import modal
+
+from tools.rmsd_process import tailscale_proxy
 
 
 LOCAL_REPO = Path(__file__).resolve().parents[1]
@@ -23,6 +26,8 @@ results_volume = modal.Volume.from_name("miles-qwen35-rmsd-results", create_if_m
 image = (
     modal.Image.from_registry("radixark/miles:dev")
     .entrypoint([])
+    .apt_install("curl")
+    .run_commands("curl -fsSL https://tailscale.com/install.sh | sh")
     .add_local_dir(
         LOCAL_REPO,
         remote_path=REMOTE_REPO,
@@ -47,20 +52,21 @@ image = (
 )
 
 
-@app.function(
-    image=image,
-    gpu="H200:2",
-    cpu=32,
-    memory=262144,
-    timeout=7500,
-    volumes={
+_FUNCTION_OPTIONS = {
+    "image": image,
+    "gpu": "H200:2",
+    "cpu": 32,
+    "memory": 262144,
+    "timeout": 7500,
+    "volumes": {
         "/root/models": model_volume,
         "/root/datasets": dataset_volume,
         "/root/results": results_volume,
     },
-    secrets=[modal.Secret.from_name("rmsd-judge")],
-)
-def run_experiment(
+}
+
+
+def _run_experiment(
     selector: str,
     dataset: str,
     num_rollout: int | None = None,
@@ -69,6 +75,26 @@ def run_experiment(
 ) -> dict[str, object]:
     if num_rollout is not None and num_rollout < 1:
         raise ValueError("num_rollout must be positive.")
+    if selector == "judge":
+        auth_key = os.environ.get("TAILSCALE_AUTHKEY")
+        if not auth_key:
+            raise ValueError("TAILSCALE_AUTHKEY is required for the judge selector.")
+        connection = tailscale_proxy(auth_key, f"rmsd-{os.environ['MODAL_TASK_ID']}")
+    else:
+        connection = nullcontext(None)
+
+    with connection as proxy:
+        return _execute_experiment(selector, dataset, num_rollout, judge_url, run_tag, proxy)
+
+
+def _execute_experiment(
+    selector: str,
+    dataset: str,
+    num_rollout: int | None,
+    judge_url: str | None,
+    run_tag: str,
+    judge_proxy: str | None,
+) -> dict[str, object]:
     suffix = str(num_rollout) if num_rollout is not None else "main"
     run_dir = Path(f"/root/results/qwen35-4b-rmsd-{dataset}-{selector}-{suffix}-{run_tag}")
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -93,10 +119,14 @@ def run_experiment(
 
     started_at = time.time()
     shell_command = f"set -o pipefail; {shlex.join(command)} 2>&1 | tee {shlex.quote(str(log_path))}"
+    process_env = os.environ.copy()
+    process_env.pop("TAILSCALE_AUTHKEY", None)
+    if judge_proxy is not None:
+        process_env["RMSD_JUDGE_PROXY_URL"] = judge_proxy
     process = subprocess.Popen(
         ["bash", "-lc", shell_command],
         cwd=REMOTE_REPO,
-        env=os.environ.copy(),
+        env=process_env,
         start_new_session=True,
     )
     timed_out = False
@@ -146,6 +176,32 @@ def run_experiment(
     return result
 
 
+@app.function(**_FUNCTION_OPTIONS)
+def run_experiment(
+    selector: str,
+    dataset: str,
+    num_rollout: int | None = None,
+    judge_url: str | None = None,
+    run_tag: str = "concise-v2",
+) -> dict[str, object]:
+    if selector == "judge":
+        raise ValueError("Use run_judge_experiment for the judge selector.")
+    return _run_experiment(selector, dataset, num_rollout, judge_url, run_tag)
+
+
+@app.function(
+    **_FUNCTION_OPTIONS,
+    secrets=[modal.Secret.from_name("rmsd-judge")],
+)
+def run_judge_experiment(
+    dataset: str,
+    num_rollout: int | None = None,
+    judge_url: str | None = None,
+    run_tag: str = "concise-v2",
+) -> dict[str, object]:
+    return _run_experiment("judge", dataset, num_rollout, judge_url, run_tag)
+
+
 @app.local_entrypoint()
 def main(
     selector: str = "top_t",
@@ -154,4 +210,8 @@ def main(
     judge_url: str | None = None,
     run_tag: str = "concise-v2",
 ) -> None:
-    print(json.dumps(run_experiment.remote(selector, dataset, num_rollout, judge_url, run_tag), indent=2))
+    if selector == "judge":
+        result = run_judge_experiment.remote(dataset, num_rollout, judge_url, run_tag)
+    else:
+        result = run_experiment.remote(selector, dataset, num_rollout, judge_url, run_tag)
+    print(json.dumps(result, indent=2))
