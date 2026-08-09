@@ -11,6 +11,7 @@ from miles.rollout.relevance_masked_self_distillation import (
     JudgeResult,
     _candidate_positions,
     _score_payload,
+    _send_judge_batch,
     apply_selector,
     capture_student_support,
     compute_pinapple_reward,
@@ -135,6 +136,41 @@ async def test_judge_batcher_releases_every_future_when_a_batch_fails():
 
     assert all(isinstance(result, RuntimeError) for result in results)
     assert all(str(result) == "failed batch of 4" for result in results)
+
+
+async def test_judge_http_error_does_not_expose_bearer_token(monkeypatch):
+    token = "private-token"
+
+    class FakeResponse:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def raise_for_status(self):
+            raise RuntimeError(f"request failed with Bearer {token}")
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def post(self, *args, **kwargs):
+            return FakeResponse()
+
+    monkeypatch.setenv("RMSD_JUDGE_TOKEN", token)
+    monkeypatch.setattr(
+        "miles.rollout.relevance_masked_self_distillation.aiohttp.ClientSession",
+        lambda **kwargs: FakeSession(),
+    )
+
+    with pytest.raises(RuntimeError) as error:
+        await _send_judge_batch(Namespace(rmsd_judge_url="https://judge.test/v1/select"), [{}])
+
+    assert token not in str(error.value)
 
 
 def test_score_payload_requests_student_support_at_each_response_position():

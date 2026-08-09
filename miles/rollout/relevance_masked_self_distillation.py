@@ -276,14 +276,17 @@ async def _send_judge_batch(args: Namespace, requests: list[JudgeRequest]) -> li
         raise ValueError("RMSD_JUDGE_TOKEN is required for the RMSD judge selector.")
     timeout = aiohttp.ClientTimeout(total=getattr(args, "sglang_router_request_timeout_secs", None))
     started = time.monotonic()
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.post(
-            args.rmsd_judge_url,
-            json={"requests": requests},
-            headers={"Authorization": f"Bearer {token}"},
-        ) as response:
-            response.raise_for_status()
-            payload = await response.json()
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(
+                args.rmsd_judge_url,
+                json={"requests": requests},
+                headers={"Authorization": f"Bearer {token}"},
+            ) as response:
+                response.raise_for_status()
+                payload = await response.json()
+    except Exception as error:
+        raise RuntimeError(f"RMSD judge request failed: {type(error).__name__}.") from None
     elapsed = time.monotonic() - started
     results = payload.get("results")
     if not isinstance(results, list):
