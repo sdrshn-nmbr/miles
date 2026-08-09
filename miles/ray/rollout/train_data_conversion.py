@@ -4,6 +4,7 @@ from typing import Any
 import torch
 
 from miles.rollout.on_policy_self_distillation import post_process_rewards as post_process_opsd_rewards
+from miles.rollout.relevance_masked_self_distillation import post_process_rewards as post_process_rmsd_rewards
 from miles.utils import object_store
 from miles.utils.dp_schedule import build_dp_schedule, has_full_schedule_config
 from miles.utils.multi_lora import is_multi_lora_enabled
@@ -22,6 +23,8 @@ ROLLOUT_DATA_TENSOR_DTYPES = {
     "opd_reverse_kl": "float32",
     "opsd_teacher_token_ids": "int32",
     "opsd_teacher_scores": "float32",
+    "rmsd_teacher_token_ids": "int32",
+    "rmsd_teacher_log_probs": "float32",
     "rollout_routed_experts": "int32",
     "rollout_indexer_topk": "int32",
 }
@@ -166,6 +169,14 @@ def convert_samples_to_train_data(
             torch.as_tensor(sample.opsd_teacher_scores, dtype=torch.float32).reshape(-1) for sample in samples
         ]
 
+    has_rmsd_ids = [sample.rmsd_teacher_token_ids is not None for sample in samples]
+    has_rmsd_log_probs = [sample.rmsd_teacher_log_probs is not None for sample in samples]
+    if has_rmsd_ids != has_rmsd_log_probs or any(has_rmsd_ids) != all(has_rmsd_ids):
+        raise ValueError("RMSD compact support requires both token ids and log probabilities for every sample.")
+    if all(has_rmsd_ids):
+        train_data["rmsd_teacher_token_ids"] = [torch.as_tensor(sample.rmsd_teacher_token_ids, dtype=torch.int32).reshape(-1) for sample in samples]
+        train_data["rmsd_teacher_log_probs"] = [torch.as_tensor(sample.rmsd_teacher_log_probs, dtype=torch.float32).reshape(-1) for sample in samples]
+
     x = metadata.get("dynamic_global_batch_size")
     assert args.use_dynamic_global_batch_size == (x is not None)
     if x is not None:
@@ -192,6 +203,8 @@ def _post_process_rewards(
 ):
     if getattr(args, "loss_type", None) == "opsd_loss" and getattr(args, "opsd_type", None) == "sglang":
         return post_process_opsd_rewards(args, samples)
+    if getattr(args, "loss_type", None) == "rmsd_loss":
+        return post_process_rmsd_rewards(args, samples)
 
     if (f := custom_reward_post_process_func) is not None:
         return f(args, samples)
@@ -336,6 +349,8 @@ def _package_shards(args, data: dict[str, Any], partitions) -> list[dict[str, An
             "opd_reverse_kl",
             "opsd_teacher_token_ids",
             "opsd_teacher_scores",
+            "rmsd_teacher_token_ids",
+            "rmsd_teacher_log_probs",
             "seq_witness_ids",
             "weight_versions",
             "adapter_slots",

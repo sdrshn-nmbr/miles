@@ -68,6 +68,34 @@ class TestComputeZeroStdMetrics:
         assert "zero_std/all_one_percentage" not in out
 
 
+class TestRmsdMetrics:
+    def test_ordinary_eval_samples_emit_no_rmsd_metrics(self):
+        args = make_args(loss_type="rmsd_loss")
+
+        out = _compute_metrics_from_samples(args, make_samples_grouped(1, 2))
+
+        assert not any(key.startswith("rmsd/") for key in out)
+
+    def test_metrics_read_unprocessed_rollout_rewards(self):
+        args = make_args(loss_type="rmsd_loss")
+        samples = make_samples_grouped(1, 2)
+        samples[0].metadata |= {
+            "rmsd_selected_positions": [1],
+            "rmsd_candidate_positions": [1, 0],
+            "rmsd_sampled_log_prob_deltas": [0.1, 0.7],
+        }
+        samples[1].metadata |= {
+            "rmsd_selected_positions": [],
+            "rmsd_candidate_positions": [0],
+            "rmsd_sampled_log_prob_deltas": [0.2],
+        }
+
+        out = _compute_metrics_from_samples(args, samples)
+
+        assert out["rmsd/selected_positions_mean"] == 0.5
+        assert out["rmsd/candidate_positions_mean"] == 1.5
+
+
 class TestTitoMismatchMetrics:
     def test_no_tito_metadata_emits_no_tito_keys(self):
         args = make_args(advantage_estimator="ppo", ci_test=False, log_passrate=False)

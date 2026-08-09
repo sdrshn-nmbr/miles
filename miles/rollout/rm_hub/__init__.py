@@ -5,6 +5,8 @@ import random
 import aiohttp
 
 from miles.rollout.on_policy_self_distillation import reward_func as score_opsd_sample
+from miles.rollout.relevance_masked_self_distillation import compute_pinapple_reward
+from miles.rollout.relevance_masked_self_distillation import reward_func as score_rmsd_sample
 from miles.utils.misc import load_function
 from miles.utils.multi_lora import is_multi_lora_enabled
 from miles.utils.types import Sample
@@ -44,6 +46,8 @@ def _resolve_reward_config(args, sample: Sample) -> tuple[str | None, str]:
 async def async_rm(args, sample: Sample, *, evaluation: bool = False, **kwargs):
     if not evaluation and args.loss_type == "opsd_loss":
         return await score_opsd_sample(args, sample, **kwargs)
+    if not evaluation and args.loss_type == "rmsd_loss":
+        return await score_rmsd_sample(args, sample, **kwargs)
 
     custom_rm_path, rm_type = _resolve_reward_config(args, sample)
 
@@ -70,6 +74,8 @@ async def async_rm(args, sample: Sample, *, evaluation: bool = False, **kwargs):
         return compute_score_dapo(response, label)
     elif rm_type == "math":
         return 1 if grade_answer_verl(response, label) else 0
+    elif rm_type == "pinapple":
+        return compute_pinapple_reward(response)
     elif rm_type == "f1":
         return f1_score(response, label)[0]
     elif rm_type == "gpqa":
@@ -106,8 +112,8 @@ async def batched_async_rm(
             sample.reward = reward
         return None
 
-    opsd_training = not evaluation and args.loss_type == "opsd_loss"
-    if not opsd_training and args.custom_rm_path is not None and not is_multi_lora_enabled(args):
+    distillation_training = not evaluation and args.loss_type in {"opsd_loss", "rmsd_loss"}
+    if not distillation_training and args.custom_rm_path is not None and not is_multi_lora_enabled(args):
         rm_function = load_function(args.custom_rm_path)
         return await rm_function(args, samples, **kwargs)
     tasks = [async_rm(args, sample, evaluation=evaluation, **kwargs) for sample in samples]

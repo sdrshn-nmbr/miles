@@ -70,7 +70,7 @@ class FSDPTrainRayActor(TrainRayActor):
         indep_dp_info: IndepDPInfo,
     ) -> int | None:  # type: ignore[override]
         super().init(args, role, with_ref, with_opd_teacher=with_opd_teacher)
-        self._is_opsd = args.loss_type == "opsd_loss"
+        self._is_distillation = args.loss_type in {"opsd_loss", "rmsd_loss"}
 
         # Unsupported
         assert recv_ckpt_src_rank is None
@@ -456,7 +456,7 @@ class FSDPTrainRayActor(TrainRayActor):
             len(num_microbatches) > 0
         ), f"Invalid num_microbatches {num_microbatches} for micro_batch_size {self.args.micro_batch_size} and global_batch_size {self.args.global_batch_size}"
 
-        if not self._is_opsd:
+        if not self._is_distillation:
             if self.ref_model is not None:
                 with routing_replay.stage(routing_replay.FALLTHROUGH):
                     ref_results = self._compute_log_prob("ref", data_iterator, num_microbatches, store_prefix="ref_")
@@ -498,6 +498,8 @@ class FSDPTrainRayActor(TrainRayActor):
                             "rollout_log_probs",
                             "opsd_teacher_token_ids",
                             "opsd_teacher_scores",
+                            "rmsd_teacher_token_ids",
+                            "rmsd_teacher_log_probs",
                         ],
                         self.args.data_pad_size_multiplier,
                         self.args.qkv_format,

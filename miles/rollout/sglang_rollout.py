@@ -16,6 +16,8 @@ from tqdm import tqdm
 from miles.rollout.base_types import GenerateFnInput, RolloutFnEvalOutput, RolloutFnTrainOutput
 from miles.rollout.filter_hub.base_types import MetricGatherer, call_dynamic_filter
 from miles.rollout.inference_rollout.compatibility import load_generate_function
+from miles.rollout.relevance_masked_self_distillation import capture_student_support
+from miles.rollout.relevance_masked_self_distillation import configure_student_request
 from miles.utils import dumper_utils
 from miles.utils.async_utils import run
 from miles.utils.data import Dataset
@@ -224,6 +226,7 @@ async def generate(args: Namespace, sample: Sample, sampling_params: dict[str, A
     opd_top_k_strategy = getattr(args, "opd_top_k_strategy", "only-student")
     if getattr(args, "use_opd", False) and opd_top_k > 0 and opd_top_k_strategy != "only-teacher":
         payload["top_logprobs_num"] = opd_top_k
+    configure_student_request(args, payload)
 
     if sample.adapter is not None:
         from miles.ray.multi_lora.controller import AdaptersCache
@@ -275,6 +278,7 @@ async def generate(args: Namespace, sample: Sample, sampling_params: dict[str, A
         if output_top_logprobs is not None:
             sample.metadata.setdefault("opd_student_top_logprobs", [])
             sample.metadata["opd_student_top_logprobs"].extend(output_top_logprobs)
+    capture_student_support(args, sample, output.get("meta_info", {}))
 
     if "output_token_logprobs" in output["meta_info"]:
         new_response_tokens = [item[1] for item in output["meta_info"]["output_token_logprobs"]]

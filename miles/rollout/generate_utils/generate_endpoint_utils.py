@@ -8,6 +8,8 @@ from typing import Any
 import numpy as np
 import pybase64
 
+from miles.rollout.relevance_masked_self_distillation import capture_student_support
+from miles.rollout.relevance_masked_self_distillation import configure_student_request
 from miles.utils.lora import LORA_ADAPTER_NAME, lora_rollout_enabled
 from miles.utils.processing_utils import encode_image_for_rollout_engine, extract_multimodal_train_inputs
 from miles.utils.types import Sample
@@ -73,6 +75,7 @@ def compute_request_payload(
         payload["lora_path"] = LORA_ADAPTER_NAME
     if image_data := (multimodal_inputs or {}).get("images"):
         payload["image_data"] = [encode_image_for_rollout_engine(image) for image in image_data]
+    configure_student_request(args, payload)
 
     return payload, None
 
@@ -107,6 +110,7 @@ async def update_sample_from_response(
     # TODO handle multi-turn cases (may need concat instead of assignment)
     sample.rollout_routed_experts = get_routed_experts_from_response(args, output, sample)
     sample.rollout_indexer_topk = get_indexer_topk_from_response(args, output, sample)
+    capture_student_support(args, sample, output["meta_info"])
 
     # TODO may unify (currently there are both methods inside Sample and separate functions)
     sample.update_from_meta_info(args, output["meta_info"])

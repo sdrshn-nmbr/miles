@@ -31,6 +31,7 @@ def test_dataset_materializes_and_length_filters_privileged_teacher_prompt(monke
 
     sample = dataset[0]
     expected_prompt = build_teacher_prompt("2 + 2?", "4", {"source": "unit"})
+    assert sample.privileged_prompt == expected_prompt
     assert sample.privileged_prompt_tokens == _Tokenizer().encode(expected_prompt, add_special_tokens=False)
 
     filtered_dataset = Dataset(
@@ -121,3 +122,4 @@ def test_dataset_renders_teacher_conversation_with_independent_template_kwargs(m
         "teacher-rendered",
         add_special_tokens=False,
     )
+    assert dataset[0].privileged_prompt == [{"role": "user", "content": "privileged"}]

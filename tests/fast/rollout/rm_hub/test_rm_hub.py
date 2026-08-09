@@ -114,6 +114,23 @@ class TestAsyncRm:
 
 
 class TestBatchedAsyncRm:
+    def test_rmsd_scorer_mutation_survives_scalar_reward_assignment(self, mock_args, monkeypatch):
+        async def score_rmsd(args, sample, **kwargs):
+            sample.loss_mask = [0, 1]
+            sample.metadata["rmsd_selected_positions"] = [1]
+            return 0.0
+
+        mock_args.loss_type = "rmsd_loss"
+        monkeypatch.setattr(rm_hub, "score_rmsd_sample", score_rmsd)
+        sample = Sample(tokens=[1, 2], response_length=2)
+
+        result = run(batched_async_rm(mock_args, [sample], inplace_set_reward_field=True))
+
+        assert result is None
+        assert sample.reward == 0.0
+        assert sample.loss_mask == [0, 1]
+        assert sample.metadata["rmsd_selected_positions"] == [1]
+
     @pytest.mark.parametrize(
         "rm_type,samples_data,expected",
         [

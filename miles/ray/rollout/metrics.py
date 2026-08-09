@@ -101,6 +101,7 @@ def _compute_metrics_from_samples(args, samples):
     log_dict |= _compute_spec_metrics(args, samples)
     log_dict |= _compute_prefix_cache_metrics(args, samples)
     log_dict |= _compute_reward_cat_metrics(args, samples)
+    log_dict |= _compute_rmsd_metrics(args, samples)
     log_dict["repetition_frac"] = np.mean([int(has_repetition(s.response)) for s in samples]).item()
     log_dict["truncated_ratio"] = np.mean([int(s.status == Sample.Status.TRUNCATED) for s in samples]).item()
 
@@ -133,6 +134,45 @@ def _compute_metrics_from_samples(args, samples):
             # from the pretokenized prefix and may differ from canonical tokenization.
 
     return log_dict
+
+
+def _compute_rmsd_metrics(args, samples: list[Sample]) -> dict[str, float]:
+    if args.loss_type != "rmsd_loss" or not samples:
+        return {}
+
+    records = []
+    for sample in samples:
+        if "rmsd_selected_positions" in sample.metadata:
+            record = {
+                "selected_positions": sample.metadata["rmsd_selected_positions"],
+                "candidate_positions": sample.metadata.get("rmsd_candidate_positions", []),
+                "sampled_log_prob_deltas": sample.metadata.get("rmsd_sampled_log_prob_deltas", []),
+                "judge": sample.metadata.get("rmsd_judge"),
+            }
+        else:
+            continue
+        records.append((sample, record))
+    if not records:
+        return {}
+
+    selected_counts = [len(record["selected_positions"]) for _, record in records]
+    candidate_counts = [len(record.get("candidate_positions", [])) for _, record in records]
+    response_lengths = [sample.response_length for sample, _ in records]
+    deltas = [delta for _, record in records for delta in record.get("sampled_log_prob_deltas", [])]
+    metrics = {
+        "rmsd/selected_positions_mean": float(np.mean(selected_counts)),
+        "rmsd/candidate_positions_mean": float(np.mean(candidate_counts)),
+        "rmsd/selection_density": sum(selected_counts) / max(sum(response_lengths), 1),
+        "rmsd/empty_selection_fraction": float(np.mean([count == 0 for count in selected_counts])),
+    }
+    if deltas:
+        metrics |= dict_add_prefix(compute_statistics(deltas), "rmsd/sampled_logprob_delta/")
+    judge_metrics = [record["judge"] for _, record in records if record.get("judge") is not None]
+    if judge_metrics:
+        metrics["rmsd/judge_latency_seconds"] = float(np.mean([metric["latency_seconds"] for metric in judge_metrics]))
+        metrics["rmsd/judge_cache_hit_fraction"] = float(np.mean([metric["cache_hit"] for metric in judge_metrics]))
+        metrics["rmsd/judge_retries_mean"] = float(np.mean([metric["retries"] for metric in judge_metrics]))
+    return metrics
 
 
 def _compute_perf_metrics_from_samples(args, samples, rollout_time):
@@ -169,7 +209,7 @@ def _compute_perf_metrics_from_samples(args, samples, rollout_time):
 
 
 def _compute_zero_std_metrics(args, all_samples: list[Sample]):
-    if args.advantage_estimator == "ppo" or args.loss_type == "opsd_loss":
+    if args.advantage_estimator == "ppo" or args.loss_type in {"opsd_loss", "rmsd_loss"}:
         return {}
 
     def _is_zero_std(samples: list[Sample]):
@@ -217,7 +257,7 @@ def _compute_prefix_cache_metrics(args, all_samples: list[Sample]):
 
 
 def _compute_reward_cat_metrics(args, all_samples: list[Sample]):
-    if args.loss_type == "opsd_loss":
+    if args.loss_type in {"opsd_loss", "rmsd_loss"}:
         return {}
 
     reward_cat_key = args.log_reward_category
@@ -242,7 +282,7 @@ def _compute_passrate_from_samples(args, all_samples: list[Sample]) -> dict[str,
     Called on the rollout side (before convert_samples_to_train_data), so
     normally all samples are present and every group is complete.
     """
-    if args.loss_type == "opsd_loss":
+    if args.loss_type in {"opsd_loss", "rmsd_loss"}:
         return {}
 
     group_size = args.n_samples_per_prompt

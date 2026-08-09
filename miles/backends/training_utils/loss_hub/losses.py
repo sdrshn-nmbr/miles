@@ -23,6 +23,7 @@ from miles.backends.training_utils.loss_hub.math_utils import (
     compute_policy_loss,
 )
 from miles.backends.training_utils.loss_hub.opsd import compute_topk_forward_kl, gather_selected_logits
+from miles.backends.training_utils.loss_hub.rmsd import compute_topk_reverse_kl
 from miles.backends.training_utils.parallel import get_parallel_state
 from miles.utils.misc import load_function
 from miles.utils.types import RolloutBatch
@@ -555,6 +556,71 @@ def opsd_loss_function(
     )
 
 
+def rmsd_loss_function(
+    args: Namespace,
+    batch: RolloutBatch,
+    logits: torch.Tensor,
+    sum_of_sample_mean: Callable[[torch.Tensor], torch.Tensor],
+) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    response_logits = get_responses(
+        logits,
+        args=args,
+        unconcat_tokens=batch["unconcat_tokens"],
+        total_lengths=batch["total_lengths"],
+        response_lengths=batch["response_lengths"],
+        max_seq_lens=batch.get("max_seq_lens"),
+    )
+    reverse_kls = []
+    support_masses = []
+
+    for (student_logits, _), support_ids, teacher_log_probs in zip(
+        response_logits,
+        batch["rmsd_teacher_token_ids"],
+        batch["rmsd_teacher_log_probs"],
+        strict=True,
+    ):
+        if support_ids.shape != teacher_log_probs.shape:
+            raise ValueError(f"RMSD teacher token ids and log probabilities must have matching shapes, got ids={tuple(support_ids.shape)} and log_probs={tuple(teacher_log_probs.shape)}.")
+        if support_ids.ndim != 2 or support_ids.shape[0] != student_logits.shape[0]:
+            raise ValueError(f"RMSD support must have shape [response, top_k] aligned with the local student response, got support={tuple(support_ids.shape)} and student={tuple(student_logits.shape)}.")
+        if support_ids.dtype not in (torch.int32, torch.int64):
+            raise TypeError(f"RMSD support token ids must be integer tensors, got {support_ids.dtype}.")
+        vocab_size = student_logits.shape[-1]
+        if support_ids.numel() and (support_ids.min() < 0 or support_ids.max() >= vocab_size):
+            raise ValueError(f"RMSD support token ids must be in [0, {vocab_size}).")
+
+        student_log_probs = torch.log_softmax(student_logits.float(), dim=-1).gather(
+            dim=-1,
+            index=support_ids.to(device=student_logits.device, dtype=torch.long),
+        )
+        sample_reverse_kl, sample_support_mass = compute_topk_reverse_kl(
+            student_log_probs=student_log_probs,
+            teacher_log_probs=teacher_log_probs.to(device=student_logits.device, dtype=torch.float32),
+        )
+        reverse_kls.append(sample_reverse_kl)
+        support_masses.append(sample_support_mass)
+
+    token_reverse_kls = torch.cat(reverse_kls, dim=0)
+    token_support_masses = torch.cat(support_masses, dim=0)
+    if token_reverse_kls.numel() == 0:
+        loss = 0 * logits.sum()
+        reverse_kl = loss.detach()
+        support_mass = loss.detach()
+    else:
+        loss = sum_of_sample_mean(token_reverse_kls)
+        reverse_kl = loss
+        support_mass = sum_of_sample_mean(token_support_masses)
+
+    return (
+        loss,
+        {
+            "loss": loss.detach().clone(),
+            "rmsd_reverse_kl_topk": reverse_kl.detach().clone(),
+            "rmsd_student_support_mass": support_mass.detach().clone(),
+        },
+    )
+
+
 def get_loss_function(args: Namespace) -> LossFunction:
     match args.loss_type:
         case "policy_loss":
@@ -565,6 +631,8 @@ def get_loss_function(args: Namespace) -> LossFunction:
             return sft_loss_function
         case "opsd_loss":
             return opsd_loss_function
+        case "rmsd_loss":
+            return rmsd_loss_function
         case "custom_loss":
             return load_function(args.custom_loss_function_path)
         case _:

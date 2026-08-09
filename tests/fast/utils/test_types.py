@@ -129,3 +129,35 @@ class TestOPSDFields:
 
         with pytest.raises(AssertionError, match="matching shapes"):
             sample.validate()
+
+
+class TestRMSDFields:
+    def test_validate_strip_and_reset_response_aligned_support(self, tokenizer):
+        sample = _make_sample([1, 2], [3, 4, 5])
+        sample.rmsd_teacher_token_ids = numpy.array([[10, 11], [20, 21], [30, 31]], dtype=numpy.int64)
+        sample.rmsd_teacher_log_probs = numpy.array([[-0.1, -0.2], [-0.3, -0.4], [-0.5, -0.6]])
+        sample.metadata["rmsd_student_top_token_ids"] = [[1], [2], [3]]
+        sample.metadata["rmsd_output_token_texts"] = ["a", "b", "c"]
+
+        sample.validate()
+        sample.strip_last_output_tokens(1, tokenizer)
+        sample.validate()
+
+        assert sample.rmsd_teacher_token_ids.tolist() == [[10, 11], [20, 21]]
+        assert sample.rmsd_teacher_log_probs.tolist() == [[-0.1, -0.2], [-0.3, -0.4]]
+        assert sample.metadata["rmsd_student_top_token_ids"] == [[1], [2]]
+        assert sample.metadata["rmsd_output_token_texts"] == ["a", "b"]
+
+        sample.reset_for_retry()
+        assert sample.rmsd_teacher_token_ids is None
+        assert sample.rmsd_teacher_log_probs is None
+        assert "rmsd_student_top_token_ids" not in sample.metadata
+        assert "rmsd_output_token_texts" not in sample.metadata
+
+    def test_validate_rejects_mismatched_support_shapes(self):
+        sample = _make_sample([1], [2, 3])
+        sample.rmsd_teacher_token_ids = numpy.array([[10, 11], [20, 21]])
+        sample.rmsd_teacher_log_probs = numpy.array([[-0.1, -0.2]])
+
+        with pytest.raises(AssertionError, match="RMSD.*matching shapes"):
+            sample.validate()

@@ -1377,11 +1377,12 @@ def get_miles_extra_args_provider(add_custom_arguments=None):
             parser.add_argument(
                 "--loss-type",
                 type=str,
-                choices=["policy_loss", "sft_loss", "opsd_loss", "custom_loss"],
+                choices=["policy_loss", "sft_loss", "opsd_loss", "rmsd_loss", "custom_loss"],
                 default="policy_loss",
                 help=(
                     "Training objective: policy gradient, supervised fine-tuning, pure on-policy "
-                    "self-distillation, or the function from --custom-loss-function-path."
+                    "self-distillation, relevance-masked self-distillation, or the function from "
+                    "--custom-loss-function-path."
                 ),
             )
             parser.add_argument(
@@ -1713,6 +1714,63 @@ def get_miles_extra_args_provider(add_custom_arguments=None):
                 "--opsd-teacher-url",
                 default=None,
                 help="SGLang /generate endpoint for the frozen initial-policy OPSD teacher.",
+            )
+            parser.add_argument(
+                "--rmsd-selector",
+                choices=["all", "top_t", "judge"],
+                default="judge",
+                help="RMSD response-position selector.",
+            )
+            parser.add_argument(
+                "--rmsd-top-k",
+                type=int,
+                default=500,
+                help="Student-selected vocabulary support size for RMSD reverse KL.",
+            )
+            parser.add_argument(
+                "--rmsd-candidate-positions",
+                type=int,
+                default=20,
+                help="Number of sampled-token log-probability differences considered by RMSD.",
+            )
+            parser.add_argument(
+                "--rmsd-selected-positions",
+                type=int,
+                default=5,
+                help="Maximum number of positions selected by the RMSD semantic judge.",
+            )
+            parser.add_argument(
+                "--rmsd-teacher-prompt-function-path",
+                default=None,
+                help="Optional function path for building the privileged RMSD teacher prompt.",
+            )
+            parser.add_argument(
+                "--rmsd-teacher-chat-template-kwargs",
+                type=json.loads,
+                default="{}",
+                help="JSON kwargs applied only when rendering the privileged RMSD teacher prompt.",
+            )
+            parser.add_argument(
+                "--rmsd-teacher-url",
+                default=None,
+                help="SGLang /generate endpoint for the frozen privileged RMSD teacher.",
+            )
+            parser.add_argument(
+                "--rmsd-judge-url",
+                default=None,
+                help="Authenticated RMSD semantic-selection endpoint.",
+            )
+            parser.add_argument(
+                "--rmsd-judge-batch-size",
+                type=int,
+                default=8,
+                help="Maximum number of RMSD selections per judge request.",
+            )
+            parser.add_argument(
+                "--rmsd-judge-batch-wait-ms",
+                type=float,
+                default=10,
+                help="Maximum wait used to coalesce RMSD judge requests.",
             )
             return parser
 
@@ -3061,6 +3119,66 @@ def miles_validate_args(args):
 
         if args.opsd_teacher_url is None:
             raise ValueError("--opsd-type sglang requires --opsd-teacher-url.")
+
+    rmsd_enabled = args.loss_type == "rmsd_loss"
+    rmsd_configured = any(
+        value is not None
+        for value in (
+            args.rmsd_teacher_url,
+            args.rmsd_teacher_prompt_function_path,
+            args.rmsd_judge_url,
+        )
+    )
+    if not rmsd_enabled and rmsd_configured:
+        raise ValueError("RMSD arguments require --loss-type rmsd_loss.")
+    if rmsd_enabled:
+        if args.train_backend != "fsdp":
+            raise ValueError("RMSD currently requires the FSDP training backend.")
+        if args.compute_advantages_and_returns:
+            raise ValueError("--loss-type rmsd_loss requires --disable-compute-advantages-and-returns.")
+        if args.kl_coef != 0 or args.use_kl_loss or args.entropy_coef != 0 or args.use_opd:
+            raise ValueError("RMSD is a pure objective and cannot be combined with RL, OPD, KL, or entropy terms.")
+        if args.rmsd_top_k < 2:
+            raise ValueError("--rmsd-top-k must be at least 2.")
+        if args.rmsd_candidate_positions < 1:
+            raise ValueError("--rmsd-candidate-positions must be positive.")
+        if args.rmsd_candidate_positions > 20:
+            raise ValueError("--rmsd-candidate-positions cannot exceed the judge service limit of 20.")
+        if args.rmsd_selected_positions < 0:
+            raise ValueError("--rmsd-selected-positions must be non-negative.")
+        if args.rmsd_selected_positions > 5:
+            raise ValueError("--rmsd-selected-positions cannot exceed the judge service limit of 5.")
+        if args.rmsd_selected_positions > args.rmsd_candidate_positions:
+            raise ValueError("--rmsd-selected-positions cannot exceed --rmsd-candidate-positions.")
+        if args.rmsd_judge_batch_size < 1 or args.rmsd_judge_batch_wait_ms < 0:
+            raise ValueError("RMSD judge batching values must be non-negative and the batch size must be positive.")
+        if args.rmsd_judge_batch_size > 8:
+            raise ValueError("--rmsd-judge-batch-size cannot exceed the judge service limit of 8.")
+        if not isinstance(args.rmsd_teacher_chat_template_kwargs, dict):
+            raise ValueError("--rmsd-teacher-chat-template-kwargs must decode to a JSON object.")
+        if args.rmsd_teacher_url is None:
+            raise ValueError("--loss-type rmsd_loss requires --rmsd-teacher-url.")
+        if args.rmsd_selector == "judge":
+            if args.rmsd_judge_url is None:
+                raise ValueError("--rmsd-selector judge requires --rmsd-judge-url.")
+            if not os.environ.get("RMSD_JUDGE_TOKEN"):
+                raise ValueError("--rmsd-selector judge requires RMSD_JUDGE_TOKEN.")
+        elif args.rmsd_judge_url is not None:
+            raise ValueError("--rmsd-judge-url requires --rmsd-selector judge.")
+        if args.label_key is None:
+            raise ValueError("--loss-type rmsd_loss requires --label-key.")
+        if not args.rollout_global_dataset:
+            raise ValueError("RMSD currently requires the built-in global rollout dataset.")
+        if args.multimodal_keys:
+            raise ValueError("RMSD currently supports text-only datasets.")
+        if args.use_session_server:
+            raise ValueError("RMSD does not support session rollouts.")
+        if args.multi_lora_n_adapters > 0:
+            raise ValueError("RMSD does not support Multi-LoRA.")
+        if args.partial_rollout:
+            raise ValueError("RMSD does not support partial rollouts.")
+        if args.custom_reward_post_process_path is not None:
+            raise ValueError("RMSD owns reward post-processing and does not accept --custom-reward-post-process-path.")
 
     # TODO: During loading, we need to set the start_rollout_id here.
     if args.megatron_to_hf_mode == "bridge":

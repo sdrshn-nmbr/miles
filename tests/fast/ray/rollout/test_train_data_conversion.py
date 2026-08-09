@@ -143,6 +143,27 @@ class TestConvertSamplesToTrainData:
         assert out["opsd_teacher_scores"][0].tolist() == pytest.approx([0.5, -0.5, 0.2, -0.2])
         assert out["rewards"] == [0.0]
 
+    def test_rmsd_support_and_relevance_mask_use_existing_transport(self):
+        args = make_args(loss_type="rmsd_loss", rmsd_top_k=2, rewards_normalization=False)
+        sample = make_sample(response_length=2, reward=0.0)
+        sample.loss_mask = [0, 1]
+        sample.rmsd_teacher_token_ids = torch.tensor([[4, 2], [1, 3]])
+        sample.rmsd_teacher_log_probs = torch.tensor([[-0.5, -1.5], [-0.2, -2.2]])
+
+        out = convert_samples_to_train_data(
+            args,
+            [sample],
+            metadata={},
+            custom_convert_samples_to_train_data_func=None,
+            custom_reward_post_process_func=None,
+        )
+
+        assert out["loss_masks"] == [[0, 1]]
+        assert out["rollout_mask_sums"] == [1]
+        assert out["rmsd_teacher_token_ids"][0].tolist() == [4, 2, 1, 3]
+        assert out["rmsd_teacher_log_probs"][0].tolist() == pytest.approx([-0.5, -1.5, -0.2, -2.2])
+        assert out["rewards"] == [0.0]
+
     @pytest.mark.parametrize("present_field", ["ids", "scores"])
     def test_opsd_teacher_support_requires_both_fields_for_every_sample(self, present_field):
         args = make_args(rewards_normalization=False)

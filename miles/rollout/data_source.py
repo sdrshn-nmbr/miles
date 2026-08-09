@@ -7,6 +7,7 @@ from pathlib import Path
 import torch
 
 from miles.rollout.on_policy_self_distillation import build_teacher_prompt
+from miles.rollout.relevance_masked_self_distillation import build_teacher_prompt as build_rmsd_teacher_prompt
 from miles.utils.data import Dataset
 from miles.utils.misc import load_function
 from miles.utils.processing_utils import load_processor, load_tokenizer
@@ -77,6 +78,16 @@ class RolloutDataSource(DataSource):
                     if args.opsd_teacher_prompt_function_path is not None
                     else build_teacher_prompt
                 )
+                teacher_chat_template_kwargs = args.opsd_teacher_chat_template_kwargs
+            elif args.loss_type == "rmsd_loss":
+                teacher_prompt_builder = (
+                    load_function(args.rmsd_teacher_prompt_function_path)
+                    if args.rmsd_teacher_prompt_function_path is not None
+                    else build_rmsd_teacher_prompt
+                )
+                teacher_chat_template_kwargs = args.rmsd_teacher_chat_template_kwargs
+            else:
+                teacher_chat_template_kwargs = None
 
             self.dataset = Dataset(
                 args.prompt_data,
@@ -91,9 +102,7 @@ class RolloutDataSource(DataSource):
                 apply_chat_template=args.apply_chat_template,
                 apply_chat_template_kwargs=args.apply_chat_template_kwargs,
                 teacher_prompt_builder=teacher_prompt_builder,
-                teacher_chat_template_kwargs=(
-                    args.opsd_teacher_chat_template_kwargs if teacher_prompt_builder is not None else None
-                ),
+                teacher_chat_template_kwargs=teacher_chat_template_kwargs,
                 seed=args.rollout_seed,
             )
             if self.args.rollout_shuffle:

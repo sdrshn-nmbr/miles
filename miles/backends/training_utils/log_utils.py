@@ -211,6 +211,8 @@ def log_rollout_data(rollout_id: int, args: Namespace, rollout_data: RolloutBatc
                 "prompt_group_sizes",
                 "opsd_teacher_token_ids",
                 "opsd_teacher_scores",
+                "rmsd_teacher_token_ids",
+                "rmsd_teacher_log_probs",
             ]:
                 continue
             if isinstance(val, (list, tuple)):

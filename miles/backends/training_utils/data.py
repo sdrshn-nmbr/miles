@@ -31,10 +31,13 @@ def _rollout_logprob_dtype(args: Namespace) -> torch.dtype:
     return torch.float32
 
 
-def _load_opsd_support(
-    args: Namespace,
+def _load_distillation_support(
+    *,
+    objective: str,
     rollout_data: RolloutBatch,
     key: str,
+    top_k: int,
+    qkv_format: str,
     dtype: torch.dtype,
 ) -> list[torch.Tensor]:
     support = []
@@ -47,20 +50,20 @@ def _load_opsd_support(
         )
     ):
         tensor = torch.as_tensor(values)
-        expected_values = response_length * args.opsd_teacher_top_k
+        expected_values = response_length * top_k
         if tensor.numel() != expected_values:
             raise ValueError(
-                f"OPSD {key} has an invalid flattened length: "
+                f"{objective} {key} has an invalid flattened length: "
                 f"sample={index}, expected={expected_values}, actual={tensor.numel()}."
             )
-        tensor = tensor.reshape(response_length, args.opsd_teacher_top_k)
-        max_seq_len = rollout_data["max_seq_lens"][index] if args.qkv_format == "bshd" else None
+        tensor = tensor.reshape(response_length, top_k)
+        max_seq_len = rollout_data["max_seq_lens"][index] if qkv_format == "bshd" else None
         support.append(
             slice_log_prob_with_cp(
                 tensor,
                 total_length,
                 response_length,
-                args.qkv_format,
+                qkv_format,
                 max_seq_len,
             ).to(device=torch.cuda.current_device(), dtype=dtype)
         )
@@ -155,17 +158,42 @@ def get_rollout_data(
     if has_opsd_ids != has_opsd_scores:
         raise ValueError("OPSD compact support requires both teacher token ids and scores.")
     if has_opsd_ids:
-        rollout_data["opsd_teacher_token_ids"] = _load_opsd_support(
-            args,
-            rollout_data,
-            "opsd_teacher_token_ids",
-            torch.long,
+        rollout_data["opsd_teacher_token_ids"] = _load_distillation_support(
+            objective="OPSD",
+            rollout_data=rollout_data,
+            key="opsd_teacher_token_ids",
+            top_k=args.opsd_teacher_top_k,
+            qkv_format=args.qkv_format,
+            dtype=torch.long,
         )
-        rollout_data["opsd_teacher_scores"] = _load_opsd_support(
-            args,
-            rollout_data,
-            "opsd_teacher_scores",
-            torch.float32,
+        rollout_data["opsd_teacher_scores"] = _load_distillation_support(
+            objective="OPSD",
+            rollout_data=rollout_data,
+            key="opsd_teacher_scores",
+            top_k=args.opsd_teacher_top_k,
+            qkv_format=args.qkv_format,
+            dtype=torch.float32,
+        )
+    has_rmsd_ids = "rmsd_teacher_token_ids" in rollout_data
+    has_rmsd_log_probs = "rmsd_teacher_log_probs" in rollout_data
+    if has_rmsd_ids != has_rmsd_log_probs:
+        raise ValueError("RMSD compact support requires both teacher token ids and log probabilities.")
+    if has_rmsd_ids:
+        rollout_data["rmsd_teacher_token_ids"] = _load_distillation_support(
+            objective="RMSD",
+            rollout_data=rollout_data,
+            key="rmsd_teacher_token_ids",
+            top_k=args.rmsd_top_k,
+            qkv_format=args.qkv_format,
+            dtype=torch.long,
+        )
+        rollout_data["rmsd_teacher_log_probs"] = _load_distillation_support(
+            objective="RMSD",
+            rollout_data=rollout_data,
+            key="rmsd_teacher_log_probs",
+            top_k=args.rmsd_top_k,
+            qkv_format=args.qkv_format,
+            dtype=torch.float32,
         )
     if "rollout_routed_experts" in rollout_data:
         rollout_data["rollout_routed_experts"] = [torch.from_numpy(r) for r in rollout_data["rollout_routed_experts"]]

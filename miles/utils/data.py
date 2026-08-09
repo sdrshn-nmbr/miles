@@ -226,7 +226,7 @@ class Dataset:
                 assert isinstance(tools, list), f"tools must be a list, got {type(tools)} instead"
                 metadata["tools"] = tools
             if teacher_prompt_builder is not None and tools:
-                raise ValueError("OPSD does not currently support tool-enabled dataset samples.")
+                raise ValueError("Privileged teacher prompts do not currently support tool-enabled dataset samples.")
 
             if apply_chat_template:
                 output_prompt = chat_template_utils.apply_chat_template(
@@ -241,11 +241,12 @@ class Dataset:
                 output_prompt = prompt
 
             if teacher_prompt_builder is not None:
-                teacher_prompt = teacher_prompt_builder(
+                privileged_prompt = teacher_prompt_builder(
                     prompt=prompt,
                     label=label,
                     metadata=metadata,
                 )
+                teacher_prompt = privileged_prompt
                 if isinstance(teacher_prompt, list):
                     teacher_prompt = chat_template_utils.apply_chat_template(
                         teacher_prompt,
@@ -257,11 +258,12 @@ class Dataset:
                     )
                 if not isinstance(teacher_prompt, str):
                     raise TypeError(
-                        "OPSD teacher prompt function must return text or a text conversation, "
+                        "Privileged teacher prompt function must return text or a text conversation, "
                         f"got {type(teacher_prompt).__name__}."
                     )
                 privileged_prompt_tokens = tokenizer.encode(teacher_prompt, add_special_tokens=False)
             else:
+                privileged_prompt = None
                 privileged_prompt_tokens = None
 
             if processor:
@@ -280,6 +282,7 @@ class Dataset:
                     label=label,
                     metadata=metadata,
                     multimodal_inputs=multimodal_inputs,
+                    privileged_prompt=privileged_prompt,
                     privileged_prompt_tokens=privileged_prompt_tokens,
                 )
             )

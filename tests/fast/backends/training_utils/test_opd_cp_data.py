@@ -37,6 +37,7 @@ def _args(qkv_format: str) -> Namespace:
         bf16=False,
         fp16=False,
         opsd_teacher_top_k=2,
+        rmsd_top_k=2,
     )
 
 
@@ -213,4 +214,47 @@ def test_opsd_support_reshapes_before_response_cp_slice(
     torch.testing.assert_close(
         loaded["opsd_teacher_scores"][0],
         teacher_scores[expected_indices_tensor],
+    )
+
+
+@pytest.mark.parametrize(
+    ("qkv_format", "cp_size", "cp_rank", "expected_indices"),
+    [
+        ("thd", 1, 0, [0, 1, 2, 3, 4, 5, 6]),
+        ("thd", 2, 0, [6]),
+        ("thd", 2, 1, [0, 1, 2, 3, 4, 5]),
+        ("bshd", 2, 0, [0]),
+        ("bshd", 2, 1, [1, 2, 3, 4, 5, 6]),
+    ],
+)
+def test_rmsd_support_reshapes_before_response_cp_slice(
+    monkeypatch: pytest.MonkeyPatch,
+    qkv_format: str,
+    cp_size: int,
+    cp_rank: int,
+    expected_indices: list[int],
+) -> None:
+    support_ids = torch.arange(14, dtype=torch.int32).reshape(7, 2)
+    teacher_log_probs = torch.arange(14, dtype=torch.float32).reshape(7, 2) / 10
+    rollout_data = {
+        "tokens": [list(range(11))],
+        "loss_masks": [[1] * 7],
+        "total_lengths": [11],
+        "response_lengths": [7],
+        "rmsd_teacher_token_ids": [support_ids.flatten()],
+        "rmsd_teacher_log_probs": [teacher_log_probs.flatten()],
+    }
+    parallel_state = _parallel_state(cp_size=cp_size, cp_rank=cp_rank)
+    monkeypatch.setattr(data_utils, "process_rollout_data", lambda *args, **kwargs: (rollout_data, object()))
+    monkeypatch.setattr(data_utils, "get_parallel_state", lambda: parallel_state)
+    monkeypatch.setattr(cp_utils, "get_parallel_state", lambda: parallel_state)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: torch.device("cpu"))
+
+    loaded, _ = data_utils.get_rollout_data(_args(qkv_format), object())
+    expected_indices_tensor = torch.tensor(expected_indices)
+
+    torch.testing.assert_close(loaded["rmsd_teacher_token_ids"][0], support_ids[expected_indices_tensor].long())
+    torch.testing.assert_close(
+        loaded["rmsd_teacher_log_probs"][0],
+        teacher_log_probs[expected_indices_tensor],
     )
