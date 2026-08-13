@@ -1,3 +1,4 @@
+import json
 import logging
 
 from miles.utils.mask_utils import MultiTurnLossMaskGenerator
@@ -56,6 +57,17 @@ def generate_rollout(args, rollout_id, data_buffer, evaluation=False):
         sample.response_length = response_length
         sample.reward = 0
         sample.loss_mask = loss_mask[-response_length:]
+        logger.info(
+            "distill_lab_sft_sample %s",
+            json.dumps(
+                {
+                    "example_id": sample.metadata.get("example_id"),
+                    "rollout_id": rollout_id,
+                },
+                separators=(",", ":"),
+                sort_keys=True,
+            ),
+        )
 
         if i == 0 and not SAMPLE_PRINTED:
             logger.info(
