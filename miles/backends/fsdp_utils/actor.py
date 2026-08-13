@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import random
@@ -448,6 +449,20 @@ class FSDPTrainRayActor(TrainRayActor):
             stack.enter_context(store_get_result)
             if self.args.debug_rollout_only:
                 return
+            if dist.get_rank() == 0 and "metadata" in rollout_data:
+                logger.info(
+                    "distill_lab_sft_train_sample %s",
+                    json.dumps(
+                        {
+                            "example_ids": [
+                                value.get("example_id") for value in rollout_data["metadata"]
+                            ],
+                            "rollout_id": rollout_id,
+                        },
+                        separators=(",", ":"),
+                        sort_keys=True,
+                    ),
+                )
             self._train_core(rollout_id=rollout_id, rollout_data=rollout_data)
 
         train_metric_utils.log_perf_data_raw(
