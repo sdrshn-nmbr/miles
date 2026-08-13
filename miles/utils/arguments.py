@@ -2568,6 +2568,11 @@ def get_miles_extra_args_provider(add_custom_arguments=None):
                 default=None,
             )
             parser.add_argument(
+                "--ci-save-fsdp-forward-evidence",
+                type=str,
+                default=None,
+            )
+            parser.add_argument(
                 "--ci-load-grad-norm",
                 type=str,
                 default=None,

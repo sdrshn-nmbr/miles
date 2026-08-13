@@ -3,6 +3,7 @@ import os
 import random
 from argparse import Namespace
 from contextlib import ExitStack
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import ray
@@ -39,6 +40,7 @@ from .adaptations.class_patches import apply_class_patches, apply_model_instance
 from .adaptations.packing import apply_packing
 from .adaptations.post_load_fixups import apply_post_load_fixups
 from .adaptations.precision import apply_fp32_master, precision_forward_context, resolve_precision_policy
+from .ci_evidence import append_evidence, forward_observation, parameter_digests
 from .lr_scheduler import get_lr_scheduler
 from .parallel import create_fsdp_parallel_state
 from .update_weight_utils import UpdateWeightFromDistributed, UpdateWeightFromTensor
@@ -135,11 +137,13 @@ class FSDPTrainRayActor(TrainRayActor):
                 trust_remote_code=True,
                 attn_implementation=self.args.attn_implementation,
             )
+        self._record_parameters("hf_loaded", model)
 
         apply_model_instance_patches(model, self.hf_config, self.args)
         routing_replay.install(model, self.hf_config)
         if self.precision_policy.keep_fp32_master:
             model = apply_fp32_master(model, self.precision_policy.sync_dtype_resolver)
+        self._record_parameters("fp32_master", model)
 
         # re-assert the checkpoint over any param from_pretrained clobbered post-load (arch-gated, else no-op)
         apply_post_load_fixups(model, self.hf_config, self.args.hf_checkpoint)
@@ -166,6 +170,7 @@ class FSDPTrainRayActor(TrainRayActor):
             get_parallel_state().get_mesh("fsdp"),
             cpu_offload=True if self.fsdp_cpu_offload else None,
         )
+        self._record_parameters("fsdp_wrapped", model)
 
         self.model = model
 
@@ -203,6 +208,7 @@ class FSDPTrainRayActor(TrainRayActor):
         )
 
         checkpoint.finalize_load(self, checkpoint_payload)
+        self._record_parameters("checkpoint_loaded", self.model)
 
         self.max_tokens_per_gpu = args.max_tokens_per_gpu
 
@@ -354,7 +360,7 @@ class FSDPTrainRayActor(TrainRayActor):
             with timer(f"{store_prefix}log_probs"), torch.no_grad():
                 num_steps_per_rollout = len(num_microbatches)
                 for step_id in range(num_steps_per_rollout):
-                    for _ in self.prof.iterate_train_log_probs(
+                    for microbatch_id in self.prof.iterate_train_log_probs(
                         tqdm(
                             range(num_microbatches[step_id]),
                             desc=f"{store_prefix}log_probs",
@@ -381,6 +387,9 @@ class FSDPTrainRayActor(TrainRayActor):
                         # keep logits in native bf16 (chunks upcast to fp32 downstream); avoids a full-vocab fp32 tensor (~5GB)
                         with precision_forward_context(self.precision_policy):
                             logits = active_model(**model_args).logits
+                        self._record_forward(
+                            f"log_probs_forward:{step_id}:{microbatch_id}", logits, batch
+                        )
 
                         result = get_log_probs_and_entropy(
                             logits=logits,
@@ -391,6 +400,11 @@ class FSDPTrainRayActor(TrainRayActor):
                             with_entropy=(store_prefix == ""),
                             max_seq_lens=batch.get("max_seq_lens", None),
                         )
+                        if store_prefix == "":
+                            self._record_log_probs(
+                                f"log_probs_result:{step_id}:{microbatch_id}",
+                                result["log_probs"],
+                            )
 
                         batch_result = {
                             f"{store_prefix}log_probs": result["log_probs"],
@@ -518,6 +532,9 @@ class FSDPTrainRayActor(TrainRayActor):
 
                 self.optimizer.step()
                 self.lr_scheduler.step()
+                self._record_parameters(
+                    f"parameters_after_update:{rollout_id}:{step_id}", self.model
+                )
 
                 if self.args.ci_test:
                     check_grad_norm(
@@ -569,6 +586,7 @@ class FSDPTrainRayActor(TrainRayActor):
         # bf16 logits (see log_probs phase); per-response chunks are upcast to fp32 in the loss path.
         with routing_replay.stage(routing_replay.REPLAY_FORWARD), precision_forward_context(self.precision_policy):
             logits = self.model(**model_args).logits
+        self._record_forward(f"train_forward:{self.global_step}:{step_id}", logits, batch)
 
         loss, normalizer, log_dict = loss_function(
             args=self.args,
@@ -581,6 +599,51 @@ class FSDPTrainRayActor(TrainRayActor):
         loss.backward()
 
         return log_dict
+
+    def _ci_evidence_path(self) -> str | None:
+        if not self.args.ci_test or dist.get_rank() != 0:
+            return None
+        return self.args.ci_save_fsdp_forward_evidence
+
+    def _record_parameters(self, event: str, model: torch.nn.Module) -> None:
+        if (path := self._ci_evidence_path()) is None:
+            return
+        append_evidence(
+            Path(path),
+            event=event,
+            payload={"parameter_digests": parameter_digests(model)},
+        )
+
+    def _record_forward(self, event: str, logits: torch.Tensor, batch: dict) -> None:
+        if (path := self._ci_evidence_path()) is None:
+            return
+        append_evidence(
+            Path(path),
+            event=event,
+            payload=forward_observation(
+                logits=logits,
+                tokens=batch["unconcat_tokens"],
+                total_lengths=batch["total_lengths"],
+                response_lengths=batch["response_lengths"],
+                loss_masks=batch["loss_masks"],
+            ),
+        )
+
+    def _record_log_probs(
+        self, event: str, log_probs: list[torch.Tensor]
+    ) -> None:
+        if (path := self._ci_evidence_path()) is None:
+            return
+        append_evidence(
+            Path(path),
+            event=event,
+            payload={
+                "log_probs": [
+                    [float(value) for value in sample.detach().cpu()]
+                    for sample in log_probs
+                ]
+            },
+        )
 
     @timer
     def update_weights(self, info: "EnginesAndLock") -> None:  # type: ignore[override]
